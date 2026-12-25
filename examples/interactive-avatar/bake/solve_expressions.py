@@ -4,14 +4,17 @@ Solve FLAME expression coefficients for the shapes the baked avatar needs.
 
 Each shape is described by where a few landmarks should move (mm). Ridge least
 squares finds the smallest expression vector that does it while the rest of the
-face stays still. Usage: python solve_expressions.py <flame_dir> <out.json>
+face stays still. The rest face is this person's own: template + identity shape + static offset.
+Usage: python solve_expressions.py <flame_dir> <avatar.lca> <static_offset.bin> <out.json>
 """
 import json, sys
 import numpy as np
 
-F, OUT = sys.argv[1].rstrip('/') + '/', sys.argv[2]
+F, LCA, OFFSET, OUT = sys.argv[1].rstrip('/') + '/', *sys.argv[2:5]
 load = lambda n, t=np.float32: np.fromfile(F + n, t)
-T = load('flame_template.bin').reshape(-1, 3).astype(float)
+shape = np.frombuffer(open(LCA, 'rb').read()[-1200:], '<f4').astype(float)  # last block of the file
+GENERIC = load('flame_template.bin').reshape(-1, 3).astype(float)
+T = GENERIC + np.fromfile(OFFSET, '<f4').reshape(-1, 3) + load('flame_shapedirs.bin').reshape(-1, 3, 300) @ shape
 D = load('flame_exprdirs.bin').reshape(-1, 3, 100).astype(float)
 W = load('flame_lbs_weights.bin').reshape(-1, 5)
 J = load('flame_joints.bin').reshape(5, 3).astype(float)
@@ -23,7 +26,8 @@ face = (T[:, 2] > 0.0) & (T[:, 1] > -0.09) & ~eyeball
 
 
 def lids(j):
-    """Lid margin vertices of one eye as (upper, lower) index lists, paired by x."""
+    """Lid margin vertices of one eye as (upper, lower) index lists, paired by x. Picked on the clean generic face."""
+    T = GENERIC
     c = J[j]
     r = np.linalg.norm(T[W[:, j] > .5] - c, axis=1).max()
     d = T - c
@@ -103,4 +107,5 @@ for name, args in {
     'browDown': (brow(-4, -1, 2) + keep, LOWER),
 }.items():
     print(name); S[name] = solve(*args)
+print('lids', json.dumps([[[int(v) for v in u], [int(v) for v in l]] for u, l in lid]))
 json.dump({k: [round(float(x), 4) for x in v] for k, v in S.items()}, open(OUT, 'w'))

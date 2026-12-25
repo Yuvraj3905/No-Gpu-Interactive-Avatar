@@ -1,6 +1,6 @@
 # Interactive photorealistic avatar (no GPU needed to play)
 
-A GPU is used once, to render the avatar into `public/baked/*.pack` (about 5 MB
+A GPU is used once, to render the avatar into `public/baked/*.pack` (about 10 MB
 per emotion). Playback only draws images on a 2D canvas in main memory: no
 WebGL or WebGPU.
 
@@ -23,11 +23,19 @@ motion, emotions and mouth shapes are set in `bake/config.js`. The input is
 from `avatar-animated.lca`. `bake/solve_expressions.py` regenerates
 `bake/expressions.json`.
 
+`bake/static_offset.bin` is the person's own per-vertex shape correction. The
+converter used it but did not save it, so it was recovered from the splat
+positions stored in `avatar.lca`. Without it the ears tear and the hair is
+flattened. A new avatar needs its own (`static_offset` in `flame_param.npz`).
+
+Some parts are retouched because the capture lacks them: ear outline
+(`rig.js`), eyelids and pupils (`eyes.js`), backdrop fringe (`splat-renderer.js`).
+
 To use a different person, replace those two inputs with their trained avatar.
 Training is a separate step: see `docs/photorealistic-avatar-requirements.md`.
 
 ## Licence warning
 
 The teeth mesh follows GaussianAvatars code (CC BY-NC-SA 4.0, non-commercial),
-and FLAME has its own licence. The origin and terms of the sample head are not
-documented in this repo. Confirm all three before any commercial use.
+and FLAME has its own licence. The sample head is identical to
+"subject 306" from the GaussianAvatars repo, published for non-commercial use. Confirm all three before any commercial use.

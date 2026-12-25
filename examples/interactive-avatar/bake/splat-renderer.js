@@ -7,7 +7,7 @@ precision highp float; precision highp int;
 layout(location=0) in vec2 corner;
 layout(location=1) in uint splat;
 uniform highp sampler2D uSplat, uFace;
-uniform vec3 uCam; uniform float uLid; uniform float uFocal; uniform vec2 uSize;
+uniform vec3 uCam; uniform float uFocal; uniform vec2 uSize;
 out vec2 vP; out vec4 vColor;
 vec4 S(int k){ int i=int(splat)*4+k; return texelFetch(uSplat, ivec2(i%2048, i/2048), 0); }
 vec4 F(int f,int k){ int i=f*2+k; return texelFetch(uFace, ivec2(i%2048, i/2048), 0); }
@@ -27,7 +27,7 @@ void main(){
   float l1=m+r, l2=max(m-r,0.02);
   vec2 e=abs(B)>1e-6?normalize(vec2(B,l1-A)):(A>=C?vec2(1,0):vec2(0,1));
   vec2 off=corner.x*3.0*sqrt(l1)*e + corner.y*3.0*sqrt(l2)*vec2(-e.y,e.x);
-  vP=corner*3.0; vColor=vec4(mix(col.rgb,vec3(0.50,0.36,0.30),uLid*col.w),sc.w);
+  vP=corner*3.0; vColor=vec4(col.rgb,sc.w);
   gl_Position=vec4((p.xy*k+off)*2.0/uSize,0,1);
 }`
 const FS = `#version 300 es
@@ -35,11 +35,32 @@ precision highp float; in vec2 vP; in vec4 vColor; out vec4 o;
 void main(){ float r=dot(vP,vP); if(r>9.0) discard; float a=vColor.a*exp(-0.5*r); o=vec4(vColor.rgb*a,a); }`
 const VS2 = `#version 300 es
 layout(location=0) in vec2 corner; out vec2 uv; void main(){ uv=corner*0.5+0.5; gl_Position=vec4(corner,0,1);}`
+/**
+ * Final pass, written with a transparent background. The capture had a white
+ * backdrop, which leaves a pale fringe on the outline. Near the outline, any
+ * colour brighter than the solid surface just inside it is pulled back to it.
+ */
 const FS2 = `#version 300 es
-precision highp float; in vec2 uv; uniform sampler2D t; out vec4 o;
+precision highp float; in vec2 uv; uniform sampler2D t; uniform float uFringe; out vec4 o;
+const vec3 L=vec3(0.2126,0.7152,0.0722);
 void main(){
-  float q=distance(uv,vec2(0.5,0.6)); vec3 bg=mix(vec3(0.33,0.36,0.40),vec3(0.13,0.145,0.17),smoothstep(0.0,0.75,q));
-  vec4 c=texture(t,uv); o=vec4(clamp(c.rgb+bg*(1.0-c.a),0.0,1.0),1);
+  vec4 c=texture(t,uv); float a=c.a; if(a<0.004){ o=vec4(0); return; }
+  vec3 f=c.rgb/a; vec2 px=1.0/vec2(textureSize(t,0)); float open=1.0, soft=a/13.0; vec4 s=vec4(0);
+  for(int r=1;r<=4;r++) for(int k=0;k<12;k++){
+    float g=float(k)*0.5236+float(r)*0.3; vec4 n=texture(t,uv+px*uFringe*float(r)*0.25*vec2(cos(g),sin(g)));
+    open=min(open,n.a);
+    if(r==1) soft+=n.a/13.0;
+    if(n.a>0.97){ vec3 q=n.rgb/n.a; float w=exp(-7.0*dot(q,L)); s+=vec4(q*w,w); }
+  }
+  float edge=1.0-smoothstep(0.25,0.9,open);
+  float white=smoothstep(0.45,0.8,min(f.r,min(f.g,f.b)));
+  if(s.w>0.0){ vec3 q=s.rgb/s.w; f=mix(f,q,edge*max(smoothstep(0.02,0.14,dot(f-q,L)),1.0-smoothstep(0.5,0.95,a))); }
+  else a*=1.0-white*edge;
+  a=smoothstep(0.05,0.97,mix(a,min(a,soft+0.04),edge));
+  float lf=dot(f,L); f=mix(f,vec3(lf*1.12,lf,lf*0.86),(1.0-smoothstep(0.12,0.3,lf))*smoothstep(-0.02,0.03,f.b-f.r));
+  // Light grade: the capture is flat, so add exposure, contrast and a little colour.
+  vec3 v=clamp(f*1.12,0.0,1.0); v=mix(v,v*v*(3.0-2.0*v),0.35); v=mix(vec3(dot(v,L)),v,1.06);
+  o=vec4(clamp(v,0.0,1.0)*a,a);
 }`
 
 export class SplatRenderer {
@@ -98,8 +119,8 @@ export class SplatRenderer {
     this.faceTex = this.tex(2048, this.faceRows, gl.RGBA32F, gl.RGBA, gl.FLOAT)
   }
 
-  /** lid: 0..1, fades eyeballs to lid colour so closed eyes read as closed */
-  render(frames, cam, lid = 0) {
+  /** rect limits drawing to [x, y, w, h] in render pixels */
+  render(frames, cam, rect = null) {
     const { gl, s, faceData: fd, depth, key, order } = this
     const { center, quat, scale } = frames
     for (let f = 0; f < scale.length; f++) {
@@ -119,6 +140,8 @@ export class SplatRenderer {
     for (let i = 0; i < s.n; i++) order[count[key[i]]++] = i
 
     gl.bindVertexArray(this.vao); gl.viewport(0, 0, this.size, this.size)
+    // Only draw the part that will be used, plus a margin for the fringe filter.
+    if (rect) { gl.enable(gl.SCISSOR_TEST); gl.scissor(rect[0] - 32, this.size - rect[1] - rect[3] - 32, rect[2] + 64, rect[3] + 64) } else gl.disable(gl.SCISSOR_TEST)
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.faceTex)
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 2048, this.faceRows, gl.RGBA, gl.FLOAT, fd)
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.splatTex)
@@ -127,9 +150,10 @@ export class SplatRenderer {
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     const p = this.prog, u = (n) => gl.getUniformLocation(p, n); gl.useProgram(p)
     gl.uniform1i(u('uSplat'), 0); gl.uniform1i(u('uFace'), 1); gl.uniform3fv(u('uCam'), cam.pos)
-    gl.uniform1f(u('uLid'), lid); gl.uniform1f(u('uFocal'), cam.focal * this.size); gl.uniform2f(u('uSize'), this.size, this.size)
+    gl.uniform1f(u('uFocal'), cam.focal * this.size); gl.uniform2f(u('uSize'), this.size, this.size)
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, s.n)
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND); gl.useProgram(this.post)
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform1f(gl.getUniformLocation(this.post, 'uFringe'), this.size / 146)
     gl.bindTexture(gl.TEXTURE_2D, this.target); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     return this.canvas
   }

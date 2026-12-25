@@ -6,7 +6,8 @@
  * the two nearest poses, with the mouth and lids mixed to the exact weights
  * requested. Images are decoded a few poses ahead, off the main thread.
  */
-const LOOKAHEAD = 5
+/** Poses kept decoded on each side of the current one: the motion can run both ways. */
+const LOOKAHEAD = 4
 const mod = (a, n) => ((a % n) + n) % n
 const approach = (v, target, rate, dt) => v + (target - v) * (1 - Math.exp(-rate * dt))
 
@@ -38,7 +39,7 @@ class Pack {
 
   prefetch(i) {
     const n = this.poses.length, keep = new Set()
-    for (let k = -1; k <= LOOKAHEAD; k++) keep.add(mod(i + k, n))
+    for (let k = 1 - LOOKAHEAD; k <= LOOKAHEAD; k++) keep.add(mod(i + k, n))
     for (const [k, entry] of this.cache) {
       if (keep.has(k)) continue
       this.cache.delete(k)
@@ -97,7 +98,7 @@ export class BakedPlayer {
   constructor(container, baseUrl = './baked/') {
     this.baseUrl = baseUrl; this.container = container; this.packs = new Map()
     this.mouth = { open: 0, shape: 0, press: 0 }; this.mouthTarget = { ...this.mouth }
-    this.time = 0; this.blinkAt = 1.5; this.blinkT = -1; this.nod = -1; this.energy = 0
+    this.time = 0; this.phase = 0; this.speed = 0.6; this.speedTarget = 0.6; this.turnAt = 2; this.blinkAt = 1.5; this.blinkT = -1; this.nod = -1; this.energy = 0
     this.fade = 1; this.stats = { frames: 0, held: 0, work: 0 }
     this.loop = this.loop.bind(this)
   }
@@ -107,9 +108,11 @@ export class BakedPlayer {
     await pack.prefetch(0)
     const { size, mouth, eyes } = pack
     this.out = cpuCanvas(size, size); this.container.appendChild(this.out.canvas)
-    this.layers = [0, 1, 2, 3].map(() => cpuCanvas(size, size))
-    this.mouthPatch = cpuCanvas(mouth.w, mouth.h); this.mouthMask = featherMask(mouth.w, mouth.h, 26)
-    this.eyePatch = cpuCanvas(eyes.w, eyes.h); this.eyeMask = featherMask(eyes.w, eyes.h, 12)
+    this.fading = cpuCanvas(size, size)
+    this.container.style.overflow = 'hidden'
+    this.out.canvas.style.transformOrigin = '50% 100%'
+    this.mouthPatch = cpuCanvas(mouth.w, mouth.h); this.mouthMask = featherMask(mouth.w, mouth.h, size * 0.04)
+    this.eyePatch = cpuCanvas(eyes.w, eyes.h); this.eyeMask = featherMask(eyes.w, eyes.h, size * 0.019)
     this.current = pack; this.emotion = emotion; this.last = performance.now()
     this.raf = requestAnimationFrame(this.loop)
   }
@@ -138,7 +141,18 @@ export class BakedPlayer {
   closeMouth() { this.setMouth({}) }
   playNod() { this.nod = 0 }
 
-  pose() { return mod(this.time * this.current.pps, this.current.poses.length) }
+  pose() { return mod(this.phase * this.current.pps, this.current.poses.length) }
+
+  /** Drift along the baked head motion at a changing pace, sometimes turning back, so it never reads as a loop. */
+  drift(dt) {
+    if (this.time > this.turnAt) {
+      const lively = Math.min(1, this.energy * 3), flip = Math.random() < 0.35 ? -1 : 1
+      this.speedTarget = Math.sign(this.speedTarget) * flip * (0.35 + Math.random() * 0.5 + lively * 0.7)
+      this.turnAt = this.time + (lively > 0.3 ? 0.7 + Math.random() * 1.3 : 1.8 + Math.random() * 2.5)
+    }
+    this.speed = approach(this.speed, this.speedTarget, 2.2, dt)
+    this.phase += this.speed * dt
+  }
 
   blink(dt) {
     if (this.blinkT < 0) {
@@ -151,10 +165,10 @@ export class BakedPlayer {
     return t < 0.08 ? t / 0.08 : t < 0.12 ? 1 : 1 - (t - 0.12) / 0.14
   }
 
-  /** Draw one pose of one pack, with live mouth and lids, into ctx. */
-  compose(ctx, pack, layers, mouth, lid) {
-    ctx.drawImage(layers.base, 0, 0)
+  /** Draw a pose's live mouth and lids over ctx, at the given opacity. */
+  drawFace(ctx, pack, layers, mouth, lid, alpha) {
     const { mouth: M, eyes: E } = pack
+    ctx.globalAlpha = alpha
     if (this.mouth.open > 0.004 || Math.abs(this.mouth.shape) > 0.01 || this.mouth.press > 0.01) {
       const c = this.mouthPatch
       c.globalCompositeOperation = 'source-over'
@@ -177,18 +191,20 @@ export class BakedPlayer {
       c.globalAlpha = 1; c.globalCompositeOperation = 'destination-in'; c.drawImage(this.eyeMask, 0, 0)
       ctx.drawImage(c.canvas, layers.e[0], layers.e[1])
     }
+    ctx.globalAlpha = 1
   }
 
-  /** Blend the two poses around time t. Returns null if a pose is not decoded yet. */
-  blended(pack, p, slot, mouth, lid) {
-    const i = Math.floor(p), j = mod(i + 1, pack.poses.length)
+  /** Blend the two poses around p into ctx. Returns false if a pose is not decoded yet. */
+  drawPose(ctx, pack, p, mouth, lid) {
+    const i = Math.floor(p), t = p - i
     pack.prefetch(i)
-    const a = pack.get(i), b = pack.get(j)
-    if (!a || !b) return null
-    const [A, B] = [this.layers[slot], this.layers[slot + 1]]
-    this.compose(A, pack, a, mouth, lid); this.compose(B, pack, b, mouth, lid)
-    A.globalAlpha = p - i; A.drawImage(B.canvas, 0, 0); A.globalAlpha = 1
-    return A.canvas
+    const a = pack.get(i), b = pack.get(mod(i + 1, pack.poses.length))
+    if (!a || !b) return false
+    ctx.drawImage(a.base, 0, 0)
+    ctx.globalAlpha = t; ctx.drawImage(b.base, 0, 0)
+    this.drawFace(ctx, pack, a, mouth, lid, 1)
+    this.drawFace(ctx, pack, b, mouth, lid, t)
+    return true
   }
 
   loop(now) {
@@ -199,30 +215,30 @@ export class BakedPlayer {
   step(dt) {
     const t0 = performance.now()
     this.onFrame?.()
-    const before = this.time
-    this.time += dt
+    const before = this.phase
+    this.time += dt; this.drift(dt)
     const m = this.mouth, g = this.mouthTarget
     // Lips meet faster than the jaw swings.
     m.open = approach(m.open, g.open, 26, dt); m.shape = approach(m.shape, g.shape, 18, dt); m.press = approach(m.press, g.press, 40, dt)
     this.energy = approach(this.energy, g.open, 5, dt)
     const lid = this.blink(dt), weights = mouthWeights(m, this.current.open.length), p = this.pose()
 
-    const frame = this.blended(this.current, p, 0, weights, lid)
+    const drawn = this.drawPose(this.out, this.current, p, weights, lid)
     this.stats.frames++
-    if (!frame) { this.time = before; this.stats.held++; return }
+    if (!drawn) { this.phase = before; this.stats.held++; return }
     if (this.fade < 1) {
       this.fade = Math.min(1, this.fade + dt / 0.35)
-      const old = this.blended(this.previous, p, 2, weights, lid)
-      if (old && this.fade < 1) { const c = this.layers[0]; c.globalAlpha = 1 - this.fade; c.drawImage(old, 0, 0); c.globalAlpha = 1 }
+      if (this.fade < 1 && this.drawPose(this.fading, this.previous, p, weights, lid)) {
+        this.out.globalAlpha = 1 - this.fade; this.out.drawImage(this.fading.canvas, 0, 0); this.out.globalAlpha = 1
+      }
       if (this.fade >= 1) { this.previous.release(); this.previous = null }
     }
 
-    // Small whole-frame motion on top of the baked head motion: breathing, speech emphasis, nod.
-    let dy = Math.sin(this.time * 1.45) * 0.9 - this.energy * 3
+    // Body motion on top of the baked head motion: breathing, slow sway, nod. No rotation: too slow without a GPU.
+    let dy = Math.sin(this.time * 1.45) * 1.1 - this.energy * 1.5
+    const sway = Math.sin(this.time * 0.53) * 0.35 + Math.sin(this.time * 0.31 + 1) * 0.25
     if (this.nod >= 0) { this.nod += dt / 0.75; if (this.nod >= 1) this.nod = -1; else dy += Math.sin(this.nod * Math.PI * 2) * Math.sin(this.nod * Math.PI) * 9 }
-    const S = this.out.canvas.width, z = 1.035
-    this.out.setTransform(z, 0, 0, z, (S - S * z) / 2, (S - S * z) / 2 + dy)
-    this.out.drawImage(frame, 0, 0)
+    this.out.canvas.style.transform = `translate(${sway.toFixed(3)}%, ${(dy / 6.4).toFixed(3)}%) scale(1.035)`
     this.stats.work += performance.now() - t0
   }
 

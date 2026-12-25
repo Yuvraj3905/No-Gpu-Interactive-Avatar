@@ -7,18 +7,45 @@ const get = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error(
 
 export async function loadAssets() {
   const names = ['template', 'shapedirs', 'exprdirs', 'posedirs', 'lbs_weights', 'joints', 'joint_parents', 'faces']
-  const [t, s, e, p, w, j, jp, f, map, ply, lca] = await Promise.all([
-    ...names.map((n) => get(`/flame/flame_${n}.bin`)), get('/flame/arkit_to_flame_expr.bin'), get('/avatar.ply'), get('/avatar-animated.lca'),
+  const [t, s, e, p, w, j, jp, f, map, ply, lca, off] = await Promise.all([
+    ...names.map((n) => get(`/flame/flame_${n}.bin`)), get('/flame/arkit_to_flame_expr.bin'), get('/avatar.ply'), get('/avatar-animated.lca'), get(new URL('./static_offset.bin', import.meta.url).href),
   ])
   const flame = addTeeth({
     templateVertices: new Float32Array(t), shapeDirs: new Float32Array(s), exprDirs: new Float32Array(e), poseDirs: new Float32Array(p),
     lbsWeights: new Float32Array(w), joints: new Float32Array(j), jointParents: new Int32Array(jp), jointCount: 5,
     faces: new Uint32Array(f), vertexCount: t.byteLength / 12, faceCount: f.byteLength / 12,
   })
+  // The capture's own per-vertex shape correction. Teeth are built first: they were trained without it.
+  new Float32Array(off).forEach((v, i) => { flame.templateVertices[i] += v })
+  roundEars(flame.templateVertices)
+  pinJawOutline(flame)
   const asset = new SplatAsset(); await asset.load(lca)
   const splats = parsePly(ply), lw = flame.lbsWeights
   splats.eye = Uint8Array.from(splats.face, (f) => { const v = flame.faces[f * 3]; return lw[v * 5 + 3] + lw[v * 5 + 4] > 0.5 ? 1 : 0 })
   return { flame, shape: asset.getFLAMEShape(), map: new Float32Array(map), splats }
+}
+
+/**
+ * The capture never recorded the outer rim of the ears, so the visible part ended in a
+ * false point. Move that skin onto a round outline. [x, y, radius, dx, dy] in metres.
+ */
+const EAR_FIXES = [[-0.0943, 0.0243, 0.0058, 0.0042, -0.0016], [-0.0905, 0.0095, 0.0072, -0.0026, 0], [0.0971, 0.0195, 0.0058, -0.0042, 0.0004]]
+function roundEars(v) {
+  for (let i = 0; i < 5023 * 3; i += 3) {
+    if (Math.abs(v[i]) < 0.07) continue
+    let dx = 0, dy = 0
+    for (const [x, y, r, a, b] of EAR_FIXES) { const w = Math.exp(-((v[i] - x) ** 2 + (v[i + 1] - y) ** 2) / (2 * r * r)); dx += a * w; dy += b * w }
+    v[i] += dx; v[i + 1] += dy
+  }
+}
+
+/** Strong expressions would drag splats off the side of the jaw. Fade expression movement out towards the outline. */
+function pinJawOutline({ templateVertices: v, exprDirs: d }) {
+  const fade = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+  for (let i = 0; i < 5023; i++) {
+    const keep = 1 - fade(0.030, 0.066, Math.abs(v[i * 3])) * (1 - fade(-0.005, 0.015, v[i * 3 + 1]))
+    if (keep < 1) for (let k = i * 300; k < i * 300 + 300; k++) d[k] *= keep
+  }
 }
 
 /** GaussianAvatars PLY: face-local splats, SH degree 3, binding_0 = face index. All properties are float32. */
@@ -53,13 +80,26 @@ export class Rig {
     this.flame = flame; this.shape = shape; this.model = new FLAMEModel(flame)
     this.updater = new GaussianUpdater(flame.faces, splats.face, splats.xyz, splats.scale.map(Math.log), splats.quat); this.n = splats.n
   }
-  pose({ expression = new Float32Array(100), jaw = [0, 0, 0], neck = [0, 0, 0], eyes = [0, 0, 0, 0, 0, 0], eyeSink = 0 } = {}) {
+  pose({ expression = new Float32Array(100), jaw = [0, 0, 0], neck = [0, 0, 0], eyes = [0, 0, 0, 0, 0, 0] } = {}) {
     const v = this.model.deform(this.shape, { expression, jawPose: Float32Array.from(jaw), neckPose: Float32Array.from(neck), eyePose: Float32Array.from(eyes) })
-    // Eyeball splats bleed through compressed lids, so tuck the eyeballs back as the lids close.
-    if (eyeSink) { const w = this.flame.lbsWeights; for (let i = 0; i < v.length / 3; i++) if (w[i * 5 + 3] + w[i * 5 + 4] > 0.5) v[i * 3 + 2] -= eyeSink }
+    this.vertices = v
     this.updater.updateFaceProperties(v); return this.updater.getFaceFrames()
   }
   positions() { const p = new Float32Array(this.n * 3); this.updater.transformGaussians(p, new Float32Array(this.n * 3), new Float32Array(this.n * 4)); return p }
+}
+
+/** Backdrop light also greyed the skin along the jaw and bleached the shirt outline. Restore plain skin and shirt colour. */
+export function repaintBackdropLight(s, pos) {
+  for (let i = 0; i < s.n; i++) {
+    const x = Math.abs(pos[i * 3]), y = pos[i * 3 + 1], c = s.rgb.subarray(i * 3, i * 3 + 3), lo = Math.min(...c), hi = Math.max(...c)
+    if (y < -0.122 && x > 0.045 && c[0] - c[2] < 0.07 && lo > 0.36) { s.alpha[i] *= lo > 0.62 ? 0 : Math.min(1, Math.max(0, (0.145 - x) / 0.06)); const l = Math.min(1, 0.9 + 0.1 * lo); c.set([0.335 * l, 0.40 * l, 0.47 * l]); continue }
+    if (y < -0.112 && x > 0.052 && x < 0.1 && c[0] - c[2] >= 0.07 && hi > 0.62) { c.set([c[0], c[1], c[2]].map((v) => v * 0.55 / hi)); continue }
+    if (y < -0.122 && x > 0.14 && hi > 0.42) { c.set([c[0], c[1], c[2]].map((v) => v * 0.42 / hi)); continue }
+    if (y < -0.122 && x > 0.045 && hi < 0.2) { c.set([0.2, 0.235, 0.275]); continue }
+    if (s.face[i] >= 9976 || x < 0.026 || y > -0.03 || y < -0.112 || lo < 0.42 || hi - lo > 0.16) continue
+    const l = Math.min(0.5, 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / 0.5
+    c.set([0.62 * l, 0.475 * l, 0.40 * l])
+  }
 }
 
 /** Remove halo splats learned from the white capture backdrop. Teeth, eyeballs and skin highlights stay. */
