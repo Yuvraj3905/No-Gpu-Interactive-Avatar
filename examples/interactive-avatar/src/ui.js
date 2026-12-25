@@ -40,4 +40,15 @@ export class UI {
   onMicClick(callback) {
     this.micBtn.addEventListener('click', callback)
   }
+
+  onTextSubmit(callback) {
+    const form = document.getElementById('text-form')
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      const text = form.elements.message.value.trim()
+      if (!text) return
+      form.reset()
+      callback(text)
+    })
+  }
 }

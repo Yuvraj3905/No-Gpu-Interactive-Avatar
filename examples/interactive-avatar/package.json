@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "node --test src/",
+    "bake": "vite --config bake/vite.config.js --open /bake.html"
   },
   "dependencies": {
     "low-cost-avatar": "workspace:*",

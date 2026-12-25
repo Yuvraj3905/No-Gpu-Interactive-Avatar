@@ -41,7 +41,9 @@ export class SpeechRecognizer {
 
     this.recognition.onerror = (event) => {
       if (event.error === 'not-allowed') {
-        console.error('Microphone permission denied')
+        console.warn('Microphone permission denied')
+        this.running = false // retrying would only be refused again
+        this._onDenied?.()
       }
       // Restart on recoverable errors
       if (event.error === 'no-speech' || event.error === 'aborted') {
@@ -53,6 +55,7 @@ export class SpeechRecognizer {
   }
 
   onFinalResult(callback) { this._onFinalResult = callback }
+  onDenied(callback) { this._onDenied = callback }
   onInterimResult(callback) { this._onInterimResult = callback }
 
   start() {
@@ -80,4 +83,5 @@ export class SpeechRecognizer {
   }
 
   isSupported() { return this.supported }
+  isListening() { return this.supported && this.running && !this.muted }
 }

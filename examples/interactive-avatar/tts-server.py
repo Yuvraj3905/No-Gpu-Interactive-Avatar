@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
 """
 Tiny TTS server using edge-tts (Microsoft Edge neural voices).
-Listens on port 5190, returns WAV audio for any text.
+Listens on port 5190, returns speech plus word timings for lip-sync.
 
 Usage:
-    python3 tts-server.py
-    # or with the venv:
-    /tmp/tts-env/bin/python tts-server.py
+    pip install edge-tts
+    python tts-server.py
+
+Note: edge-tts sends the text to Microsoft's online voice service.
 
 API:
     POST /tts  { "text": "Hello world" }
-    Returns: audio/wav binary
+    Returns: { "audio": <base64 mp3>, "words": [{ "text", "start", "end" }] }  (seconds)
 """
 
 import asyncio
-import io
+import base64
 import json
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-VOICE = "en-US-AriaNeural"  # Female voice
+VOICE = "en-US-AndrewNeural"  # matches the baked avatar
 PORT = 5190
 
 
@@ -37,14 +38,20 @@ class TTSHandler(BaseHTTPRequestHandler):
                 return
 
             # Generate audio
-            audio_bytes = asyncio.run(generate_audio(text))
+            try:
+                body = json.dumps(asyncio.run(generate_speech(text))).encode()
+            except Exception as err:  # offline, or the voice service refused
+                print(f"[TTS] failed: {err}")
+                self.send_response(502)
+                self.end_headers()
+                return
 
             self.send_response(200)
-            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Type", "application/json")
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Content-Length", str(len(audio_bytes)))
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(audio_bytes)
+            self.wfile.write(body)
         else:
             self.send_response(404)
             self.end_headers()
@@ -60,18 +67,21 @@ class TTSHandler(BaseHTTPRequestHandler):
         print(f"[TTS] {args[0]}")
 
 
-async def generate_audio(text):
+async def generate_speech(text):
     import edge_tts
-    communicate = edge_tts.Communicate(text, VOICE)
-    audio_data = b""
+    communicate = edge_tts.Communicate(text, VOICE, boundary="WordBoundary")
+    audio, words = b"", []
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
-            audio_data += chunk["data"]
-    return audio_data
+            audio += chunk["data"]
+        elif chunk["type"] == "WordBoundary":
+            start = chunk["offset"] / 1e7  # 100 ns ticks
+            words.append({"text": chunk["text"], "start": start, "end": start + chunk["duration"] / 1e7})
+    return {"audio": base64.b64encode(audio).decode(), "words": words}
 
 
 if __name__ == "__main__":
     print(f"TTS server starting on http://localhost:{PORT}")
     print(f"Voice: {VOICE}")
-    server = HTTPServer(("0.0.0.0", PORT), TTSHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), TTSHandler)
     server.serve_forever()

@@ -1,182 +1,91 @@
-/**
- * Speech speaker using edge-tts server for high-quality neural voice.
- * Plays audio through Web Audio API and drives mouth animation manually
- * with reduced intensity (not using SDK's speak() which is too aggressive).
- */
+import { buildTrack, envelope, estimateWords, sampleTrack } from './lip-sync.js'
+
+/** Speaks a sentence through the local TTS server and lip-syncs to the audio clock. */
 export class SpeechSpeaker {
   constructor(avatarController) {
     this.ac = avatarController
-    this.speaking = false
     this.audioContext = null
-    this.analyser = null
-    this.sourceNode = null
-    this.animFrame = null
-    this.ttsUrl = '/api/tts'
-    this.ttsAvailable = null
-    this.frequencyData = null
+    this.source = null
+    this.finish = null
+    this.run = 0
   }
 
-  async speakSentence(text) {
+  /** Fetch and decode ahead of time so sentences follow each other without a gap. */
+  async prepare(text) {
+    this.audioContext ??= new AudioContext()
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    })
+    if (!res.ok) throw new Error(`Voice server error ${res.status}`)
+    const { audio, words } = await res.json()
+    const buffer = await this.audioContext.decodeAudioData(Uint8Array.from(atob(audio), (c) => c.charCodeAt(0)).buffer)
+    const env = envelope(buffer.getChannelData(0), buffer.sampleRate)
+    // Voice clips end in up to a second of silence. Keep only a natural pause.
+    const pause = /[.!?]["')]?$/.test(text.trim()) ? 0.3 : /[,;:]$/.test(text.trim()) ? 0.12 : 0.03
+    const end = words.length ? Math.min(buffer.duration, words.at(-1).end + pause) : buffer.duration
+    return { buffer, env, duration: end, track: buildTrack(words.length ? words : estimateWords(text, buffer.duration, env)) }
+  }
+
+  async speakSentence(text, prepared = this.prepare(text)) {
     if (!text.trim()) return
-    this.speaking = true
-
+    const run = this.run
+    let speech
     try {
-      if (this.ttsAvailable !== false) {
-        const spoken = await this._speakWithTTS(text)
-        if (spoken) return
-      }
-      await this._animateWithoutAudio(text)
-    } finally {
-      this.speaking = false
-      this.ac.closeMouth()
-      cancelAnimationFrame(this.animFrame)
-    }
-  }
-
-  async _speakWithTTS(text) {
-    try {
-      const response = await fetch(this.ttsUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-      })
-
-      if (!response.ok) {
-        this.ttsAvailable = false
-        return false
-      }
-      this.ttsAvailable = true
-
-      if (!this.audioContext) {
-        this.audioContext = new AudioContext()
-        this.analyser = this.audioContext.createAnalyser()
-        this.analyser.fftSize = 256
-        this.analyser.smoothingTimeConstant = 0.6
-        this.frequencyData = new Uint8Array(this.analyser.frequencyBinCount)
-        this.analyser.connect(this.audioContext.destination)
-      }
-
-      if (this.audioContext.state === 'suspended') {
-        await this.audioContext.resume()
-      }
-
-      const arrayBuffer = await response.arrayBuffer()
-      const audioBuffer = await this.audioContext.decodeAudioData(arrayBuffer)
-
-      return new Promise((resolve) => {
-        // Stop previous source
-        if (this.sourceNode) {
-          try { this.sourceNode.stop(); this.sourceNode.disconnect() } catch {}
-        }
-
-        this.sourceNode = this.audioContext.createBufferSource()
-        this.sourceNode.buffer = audioBuffer
-        this.sourceNode.connect(this.analyser)
-
-        this.sourceNode.onended = () => {
-          cancelAnimationFrame(this.animFrame)
-          this.ac.closeMouth()
-          this.speaking = false
-          resolve(true)
-        }
-
-        // Start audio
-        this.sourceNode.start()
-
-        // Start mouth animation driven by audio analysis
-        const animate = () => {
-          if (!this.speaking) return
-          this.analyser.getByteFrequencyData(this.frequencyData)
-
-          // Compute average energy in speech frequencies (200Hz - 4000Hz)
-          // With 128 bins at 44100Hz, each bin ~172Hz
-          // Bins 1-23 cover roughly 170Hz - 4000Hz
-          let energy = 0
-          for (let i = 1; i < 24; i++) {
-            energy += this.frequencyData[i]
-          }
-          energy /= 23
-
-          // Normalize to 0-1 range and apply gentle curve
-          const normalized = Math.min(1.0, energy / 120)
-          const mouthAmount = normalized * normalized * 0.45 // squared for softer movement, max 0.45
-
-          if (mouthAmount > 0.02) {
-            // Vary the viseme based on frequency balance
-            const lowEnergy = (this.frequencyData[1] + this.frequencyData[2] + this.frequencyData[3]) / 3
-            const midEnergy = (this.frequencyData[6] + this.frequencyData[7] + this.frequencyData[8]) / 3
-            const highEnergy = (this.frequencyData[14] + this.frequencyData[15] + this.frequencyData[16]) / 3
-
-            const total = lowEnergy + midEnergy + highEnergy + 1
-            const lowRatio = lowEnergy / total
-            const highRatio = highEnergy / total
-
-            // Mix blendshapes based on frequency content
-            this.ac.avatar.setBlendshapes({
-              jawOpen: mouthAmount * 0.5,
-              mouthClose: 0,
-              viseme_aa: mouthAmount * lowRatio * 0.6,     // open vowels (low freq)
-              viseme_E: mouthAmount * midEnergy / total * 0.4,  // mid vowels
-              viseme_SS: mouthAmount * highRatio * 0.3,    // sibilants (high freq)
-              mouthFunnel: mouthAmount * 0.1,
-            })
-          } else {
-            this.ac.avatar.setBlendshapes({
-              jawOpen: 0.01,
-              mouthClose: 0.1,
-            })
-          }
-
-          this.animFrame = requestAnimationFrame(animate)
-        }
-
-        this.animFrame = requestAnimationFrame(animate)
-      })
+      speech = await prepared
     } catch (err) {
-      console.warn('TTS error:', err)
-      this.ttsAvailable = false
-      return false
+      console.warn('No voice, moving the mouth silently:', err.message)
+      const duration = text.length * 0.065
+      speech = { track: buildTrack(estimateWords(text, duration)), duration }
     }
-  }
+    if (run !== this.run) return // stopped while loading
 
-  async _animateWithoutAudio(text) {
-    const words = text.split(/\s+/)
-    for (const word of words) {
-      if (!this.speaking) break
-      const visemes = this._wordToVisemes(word)
-      for (const viseme of visemes) {
-        if (!this.speaking) break
-        this.ac.setViseme(viseme, 0.5) // reduced intensity
-        await new Promise(r => setTimeout(r, 100))
-      }
-      this.ac.setMouthOpen(0.02)
-      await new Promise(r => setTimeout(r, 50))
+    const ctx = this.audioContext
+    let clock
+    if (speech.buffer && await this.unlocked()) {
+      if (run !== this.run) return
+      this.source = ctx.createBufferSource()
+      this.source.buffer = speech.buffer
+      this.source.connect(ctx.destination)
+      const begin = ctx.currentTime + 0.03
+      this.source.start(begin)
+      clock = () => ctx.currentTime - begin - (ctx.outputLatency || 0)
+    } else {
+      const begin = performance.now()
+      clock = () => (performance.now() - begin) / 1000
     }
-  }
 
-  stop() {
-    this.speaking = false
-    if (this.sourceNode) {
-      try { this.sourceNode.stop(); this.sourceNode.disconnect() } catch {}
-      this.sourceNode = null
-    }
-    cancelAnimationFrame(this.animFrame)
+    await new Promise((resolve) => {
+      this.finish = resolve
+      const end = speech.duration
+      this.ac.onFrame(() => {
+        const t = clock()
+        if (t >= end) return resolve()
+        const m = sampleTrack(speech.track, t)
+        const loud = speech.env ? speech.env[Math.max(0, Math.min(speech.env.length - 1, Math.round((t + 0.03) * 100)))] : 0.8
+        this.ac.setMouth({ ...m, open: Math.min(1, m.open * (0.45 + 0.95 * loud)) })
+      })
+    })
+    this.finish = null
+    this.ac.onFrame(null)
     this.ac.closeMouth()
   }
 
-  isSpeaking() { return this.speaking }
-
-  _wordToVisemes(word) {
-    const visemes = []
-    for (const char of word.toLowerCase()) {
-      if ('ao'.includes(char)) visemes.push('open')
-      else if ('ei'.includes(char)) visemes.push('wide')
-      else if (char === 'u') visemes.push('round')
-      else if ('mbp'.includes(char)) visemes.push('closed')
-      else if ('fv'.includes(char)) visemes.push('teeth')
-      else if ('sz'.includes(char)) visemes.push('narrow')
+  /** Browsers hold audio until the first click or key press. Don't wait for it forever. */
+  async unlocked() {
+    if (this.audioContext.state !== 'running') {
+      await Promise.race([this.audioContext.resume(), new Promise((r) => setTimeout(r, 300))])
     }
-    if (visemes.length === 0) visemes.push('default')
-    return visemes.slice(0, 3)
+    return this.audioContext.state === 'running'
   }
+
+  stop() {
+    this.run++
+    try { this.source?.stop() } catch { /* already ended */ }
+    this.source = null
+    this.finish?.()
+  }
+
+  isSpeaking() { return this.finish !== null }
 }

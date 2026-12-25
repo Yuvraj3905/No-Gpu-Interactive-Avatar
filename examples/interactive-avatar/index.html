@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ava - Interactive Avatar</title>
+  <title>Alex - Interactive Avatar</title>
   <style>
     *, *::before, *::after {
       box-sizing: border-box;
@@ -166,6 +166,14 @@
       border: 1px solid #30363d;
     }
 
+    #text-form { display: flex; gap: 8px; width: 500px; max-width: 100%; margin-top: 12px; }
+    #text-form input, #text-form button {
+      padding: 10px 14px; border-radius: 10px; border: 1px solid #30363d;
+      background: #161b22; color: #e6edf3; font: inherit;
+    }
+    #text-form input { flex: 1; min-width: 0; }
+    #text-form button { cursor: pointer; background: #21262d; }
+
     /* Mic button */
     #mic-btn {
       margin-top: 16px;
@@ -210,7 +218,7 @@
   </style>
 </head>
 <body>
-  <h1>Ava - Interactive Avatar</h1>
+  <h1>Alex - Interactive Avatar</h1>
   <div id="avatar-container"></div>
 
   <div class="status-bar">
@@ -221,6 +229,11 @@
   <div id="live-transcript"></div>
 
   <div id="chat-history"></div>
+
+  <form id="text-form">
+    <input name="message" placeholder="Or type a message" aria-label="Message" autocomplete="off">
+    <button>Send</button>
+  </form>
 
   <button id="mic-btn">Mic On</button>
 

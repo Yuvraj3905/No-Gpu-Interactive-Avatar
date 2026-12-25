@@ -4,3 +4,6 @@ dist/
 .turbo/
 coverage/
 .DS_Store
+
+# Rendered avatar packs (29 MB). Recreate with: pnpm bake
+examples/interactive-avatar/public/baked/
