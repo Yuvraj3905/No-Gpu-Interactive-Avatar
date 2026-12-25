@@ -75,4 +75,20 @@ describe('GaussianUpdater', () => {
     // Output log scale should be >= input log scale (face scale >= 1 for unit triangle)
     expect(logScales[0]).toBeGreaterThanOrEqual(-5)
   })
+
+  it('splat rotation follows the face orientation', () => {
+    const updater = new GaussianUpdater(
+      faces, new Uint32Array([0]), new Float32Array(3), new Float32Array(3), new Float32Array([1, 0, 0, 0]),
+    )
+    const rotationFor = (verts: Float32Array) => {
+      updater.updateFaceProperties(verts)
+      const rot = new Float32Array(4)
+      updater.transformGaussians(new Float32Array(3), new Float32Array(3), rot)
+      return rot
+    }
+    const a = rotationFor(vertices)
+    const b = rotationFor(new Float32Array([0, 0, 0, 0, 1, 0, -1, 0, 0])) // turned 90 degrees about z
+    const dot = Math.abs(a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]! + a[3]! * b[3]!)
+    expect(dot).toBeCloseTo(Math.cos(Math.PI / 4))
+  })
 })
