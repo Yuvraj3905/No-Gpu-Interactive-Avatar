@@ -1,0 +1,19 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { detectEmotion } from './emotion-detector.js'
+
+const all = (emotion, texts) => { for (const t of texts) assert.equal(detectEmotion(t), emotion, t) }
+
+test('words hidden inside other words are ignored', () => {
+  all('neutral', ['Whatever you prefer.', 'You need permission first.', 'The mission starts today.',
+    'Put on your gloves.', 'He is unhappy about it.', 'The river can swell.', 'Take the ambassador along.'])
+})
+
+test('whole words and their usual endings set the emotion', () => {
+  all('happy', ['I love it!', 'She loved it.', 'Thanks a lot', 'I enjoyed that.', 'A beautifully made boat.', 'GREAT!'])
+  all('sad', ['Sadly, it closed.', 'I am sorry.', 'I missed you.', 'Unfortunately not.', 'She regretted it.'])
+  all('angry', ['I hate this.', 'He hated it.', 'That is frustrating.', 'They were frustrated.', 'What a frustration.', 'An outrage!'])
+  all('surprised', ['Wow, really?', 'An unexpected turn.'])
+  all('thinking', ['Hmm, let me think.', 'Well, perhaps.', 'Consider this.'])
+  all('fearful', ['That is scary.', 'She feared the dark.'])
+})
