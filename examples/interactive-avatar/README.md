@@ -28,7 +28,7 @@ python tts-server.py            # terminal 1: voice
 npx pnpm@9.15.4 dev             # terminal 2: app
 ```
 
-Open http://localhost:5173/?avatar=maya in Edge or Chrome and allow the microphone.
+Open http://localhost:5173/ in Edge or Chrome and allow the microphone.
 An internet connection is needed for the voice.
 
 ## Run
@@ -60,9 +60,9 @@ Training is a separate step: see `docs/photorealistic-avatar-requirements.md`.
 
 ## Two avatars
 
-- `http://localhost:5173/` shows Alex, the 3D head described above.
-- `http://localhost:5173/?avatar=maya` shows Maya, an AI-generated person who does
-  not exist. The page title says so; keep that label if you show Maya to others.
+- `http://localhost:5173/` shows Maya, an AI-generated person who does not exist. The page title says so; keep that label if you show Maya to others.
+- `http://localhost:5173/?avatar=alex` shows Alex, the 3D head described above. Needs
+  Alex's packs from `pnpm bake`.
 
 Maya comes from one generated portrait. The scripts are in `bake/maya/`:
 

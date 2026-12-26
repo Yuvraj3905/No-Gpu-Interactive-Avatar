@@ -1,4 +1,4 @@
-/** The people the app can show. Pick one with ?avatar=maya in the address. */
+/** The people the app can show. Maya is the default; ?avatar=alex in the address shows Alex. */
 export const AVATARS = {
   alex: { name: 'Alex', packs: './baked/', emotions: ['neutral', 'happy', 'thinking', 'surprised', 'sad', 'angry'] },
   /** An AI-generated person who does not exist. */
@@ -9,4 +9,4 @@ export const AVATARS = {
     voice: 'en-US-AvaNeural', generated: true,
   },
 }
-export const pickAvatar = (search) => AVATARS[new URLSearchParams(search).get('avatar')] ?? AVATARS.alex
+export const pickAvatar = (search) => AVATARS[new URLSearchParams(search).get('avatar')] ?? AVATARS.maya
