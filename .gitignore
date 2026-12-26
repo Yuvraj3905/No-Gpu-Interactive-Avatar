@@ -5,5 +5,6 @@ dist/
 coverage/
 .DS_Store
 
-# Rendered avatar packs (about 60 MB). Recreate with: pnpm bake
-examples/interactive-avatar/public/baked/
+# Alex's rendered packs (about 60 MB). Recreate with: pnpm bake. Maya's are in git.
+examples/interactive-avatar/public/baked/*
+!examples/interactive-avatar/public/baked/maya/

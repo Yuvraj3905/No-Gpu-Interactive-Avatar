@@ -4,8 +4,32 @@ A GPU is used once, to render the avatar into `public/baked/*.pack` (about 10 MB
 per emotion). Playback only draws images on a 2D canvas in main memory: no
 WebGL or WebGPU.
 
-The packs are not in git. After a fresh clone, create them first with `pnpm bake`
-(see below).
+Maya's packs (195 MB) are in git, so Maya runs right after a clone. Alex's packs are
+not: create them first with `pnpm bake` (see below).
+
+## Set up on a new computer
+
+No GPU needed. Install [Node.js 20+](https://nodejs.org), [Python 3](https://python.org),
+[Ollama](https://ollama.com) and [Git](https://git-scm.com), then:
+
+```bash
+git clone --branch feature/photoreal-cpu-avatar --single-branch https://github.com/Yuvraj3905/No-Gpu-Interactive-Avatar
+cd No-Gpu-Interactive-Avatar
+npx pnpm@9.15.4 install
+pip install edge-tts
+ollama pull llama3.2:1b
+```
+
+Start it with two terminals, both in `examples/interactive-avatar`. Ollama usually
+starts by itself; if chat fails, run `ollama serve` in a third.
+
+```bash
+python tts-server.py            # terminal 1: voice
+npx pnpm@9.15.4 dev             # terminal 2: app
+```
+
+Open http://localhost:5173/?avatar=maya in Edge or Chrome and allow the microphone.
+An internet connection is needed for the voice.
 
 ## Run
 
@@ -50,8 +74,8 @@ Maya comes from one generated portrait. The scripts are in `bake/maya/`:
 3. `densify.py <mood>...` adds in-between mouth shapes (16 become 36). No GPU needed.
    The `glance_*` packs, used while thinking, skip this step.
 
-Copy the packs to `public/baked/maya/`. Model files, the portrait and the packs are
-not in git. On a 3 GB GTX 1050 a speaking mood takes about 30 minutes.
+Copy the packs to `public/baked/maya/`. The portrait used is `bake/maya/portrait.png`;
+the scripts expect it at `faces/11.png`. Model files are not in git. On a 3 GB GTX 1050 a speaking mood takes about 30 minutes.
 
 LivePortrait's code and weights are MIT, but its default InsightFace detector is for
 non-commercial use only. These scripts do not use it. Keep it that way, and never use a photo of a
