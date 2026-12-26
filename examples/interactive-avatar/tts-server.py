@@ -19,7 +19,8 @@ import base64
 import json
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-VOICE = "en-US-AndrewNeural"  # matches the baked avatar
+VOICE = "en-US-AndrewNeural"  # default, matches Alex
+VOICES = {VOICE, "en-US-AvaNeural"}  # the page may ask for one of these
 PORT = 5190
 
 
@@ -39,7 +40,7 @@ class TTSHandler(BaseHTTPRequestHandler):
 
             # Generate audio
             try:
-                body = json.dumps(asyncio.run(generate_speech(text))).encode()
+                body = json.dumps(asyncio.run(generate_speech(text, data.get("voice")))).encode()
             except Exception as err:  # offline, or the voice service refused
                 print(f"[TTS] failed: {err}")
                 self.send_response(502)
@@ -67,9 +68,9 @@ class TTSHandler(BaseHTTPRequestHandler):
         print(f"[TTS] {args[0]}")
 
 
-async def generate_speech(text):
+async def generate_speech(text, voice=None):
     import edge_tts
-    communicate = edge_tts.Communicate(text, VOICE, boundary="WordBoundary")
+    communicate = edge_tts.Communicate(text, voice if voice in VOICES else VOICE, boundary="WordBoundary")
     audio, words = b"", []
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":

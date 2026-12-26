@@ -6,15 +6,18 @@ import { detectEmotion } from './emotion-detector.js'
 import { takePhrase } from './phrases.js'
 import { ChatStore } from './chat-store.js'
 import { UI } from './ui.js'
+import { pickAvatar } from './avatars.js'
 
 async function main() {
   const ui = new UI()
   const chatStore = new ChatStore()
-  const avatarController = new AvatarController(document.getElementById('avatar-container'))
+  const avatar = pickAvatar(location.search)
+  document.title = document.querySelector('h1').textContent = `${avatar.name} - ${avatar.generated ? 'AI-generated person' : 'Interactive Avatar'}`
+  const avatarController = new AvatarController(document.getElementById('avatar-container'), avatar)
   window.avatarController = avatarController // handy in the console
   const recognizer = new SpeechRecognizer()
-  const ollama = new OllamaClient()
-  const speaker = new SpeechSpeaker(avatarController)
+  const ollama = new OllamaClient(avatar.name)
+  const speaker = new SpeechSpeaker(avatarController, avatar.voice)
 
   let processing = false
   let micMuted = false
@@ -35,8 +38,8 @@ async function main() {
   setTimeout(async () => {
     avatarController.setEmotion('happy', 0.7)
     avatarController.playGesture('nod')
-    ui.addChatBubble('assistant', "Hi! I'm Alex. Just start talking to me!")
-    await speaker.speakSentence("Hi! I'm Alex. Just start talking to me!")
+    ui.addChatBubble('assistant', `Hi! I'm ${avatar.name}. Just start talking to me!`)
+    await speaker.speakSentence(`Hi! I'm ${avatar.name}. Just start talking to me!`)
     if (!processing) avatarController.clearEmotion()
   }, 1000)
 
@@ -72,7 +75,7 @@ async function main() {
           ui.setStatus('Speaking...', 'speaking')
           // A plain phrase keeps the mood of the one before it.
           const emotion = detectEmotion(sentence)
-          if (opening || emotion !== 'neutral') avatarController.setEmotion(emotion)
+          if (opening || emotion !== 'neutral') avatarController.setSpeechEmotion(emotion)
           return speaker.speakSentence(sentence, clip)
         })
       },

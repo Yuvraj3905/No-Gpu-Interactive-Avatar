@@ -2,8 +2,9 @@ import { buildTrack, envelope, estimateWords, sampleTrack } from './lip-sync.js'
 
 /** Speaks a sentence through the local TTS server and lip-syncs to the audio clock. */
 export class SpeechSpeaker {
-  constructor(avatarController) {
+  constructor(avatarController, voice) {
     this.ac = avatarController
+    this.voice = voice
     this.audioContext = null
     this.source = null
     this.finish = null
@@ -16,7 +17,7 @@ export class SpeechSpeaker {
     const res = await fetch('/api/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, voice: this.voice }),
     })
     if (!res.ok) throw new Error(`Voice server error ${res.status}`)
     const { audio, words } = await res.json()
@@ -64,7 +65,8 @@ export class SpeechSpeaker {
         if (t >= end) return resolve()
         const m = sampleTrack(speech.track, t)
         const loud = speech.env ? speech.env[Math.max(0, Math.min(speech.env.length - 1, Math.round((t + 0.03) * 100)))] : 0.8
-        this.ac.setMouth({ ...m, open: Math.min(1, m.open * (0.45 + 0.95 * loud)) })
+        const shape = sampleTrack(speech.track, t, 0.11).shape // lips round or spread before the sound starts
+        this.ac.setMouth({ ...m, shape, open: Math.min(1, m.open * (0.45 + 0.95 * loud)) })
       })
     })
     this.finish = null

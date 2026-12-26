@@ -34,6 +34,29 @@ Some parts are retouched because the capture lacks them: ear outline
 To use a different person, replace those two inputs with their trained avatar.
 Training is a separate step: see `docs/photorealistic-avatar-requirements.md`.
 
+## Two avatars
+
+- `http://localhost:5173/` shows Alex, the 3D head described above.
+- `http://localhost:5173/?avatar=maya` shows Maya, an AI-generated person who does
+  not exist. The page title says so; keep that label if you show Maya to others.
+
+Maya comes from one generated portrait. The scripts are in `bake/maya/`:
+
+1. `face.sh <seed> <out.png>` creates a portrait with Z-Image-Turbo through
+   stable-diffusion.cpp. The prompt describes nobody real.
+2. `bake_she.py out/<mood>.pack` animates it with LivePortrait: 96 head poses, each
+   with mouth shapes and blinks. Moods are listed in `she.py`. Finished poses are
+   kept, so it can be stopped and restarted. Set `LP_CODE` to the LivePortrait code.
+3. `densify.py <mood>...` adds in-between mouth shapes (16 become 36). No GPU needed.
+   The `glance_*` packs, used while thinking, skip this step.
+
+Copy the packs to `public/baked/maya/`. Model files, the portrait and the packs are
+not in git. On a 3 GB GTX 1050 a speaking mood takes about 30 minutes.
+
+LivePortrait's code and weights are MIT, but its default InsightFace detector is for
+non-commercial use only. These scripts do not use it. Keep it that way, and never use a photo of a
+real person without their permission.
+
 ## Licence warning
 
 The teeth mesh follows GaussianAvatars code (CC BY-NC-SA 4.0, non-commercial),

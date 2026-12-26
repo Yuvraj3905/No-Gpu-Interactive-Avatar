@@ -1,6 +1,6 @@
 const EMOTION_KEYWORDS = {
   happy:     ['happy', 'great', 'wonderful', 'amazing', 'love', 'glad', 'fantastic', 'excellent', 'joy', 'enjoy', 'excited', 'awesome', 'beautiful', 'perfect', 'thank'],
-  sad:       ['sad', 'sadness', 'sorry', 'unfortunately', 'regret', 'miss', 'disappointing', 'terrible', 'awful', 'tragic'],
+  sad:       ['sad', 'sadness', 'sorry', 'unfortunately', 'regret', 'miss', 'disappointing', 'terrible', 'awful', 'tragic', 'grief', 'griev', 'grieve', 'mourn', 'heartbreaking', 'condolence', 'loss of', 'losing a', 'passed away'],
   angry:     ['angry', 'furious', 'annoyed', 'frustrat', 'frustration', 'outrage', 'unacceptable', 'hate'],
   surprised: ['wow', 'surprising', 'unexpected', 'incredible', 'unbelievable', 'shocked', 'amazing'],
   thinking:  ['hmm', 'let me think', 'consider', 'perhaps', 'maybe', 'interesting', 'well'],

@@ -1,4 +1,4 @@
-const SYSTEM_PROMPT = `You are Alex, a warm, friendly voice assistant. Always give a real, useful answer. Use 2 or 3 short sentences of under 12 words each. No lists or emojis.`
+const systemPrompt = (name) => `You are ${name}, a warm, friendly AI voice assistant. Always give a real, useful answer. Use 2 or 3 short sentences of under 12 words each. No lists or emojis.`
 
 // Small models first: they answer in seconds on a CPU, larger ones can take minutes.
 const PREFERRED_MODELS = ['llama3.2:1b', 'llama3.2:latest', 'llama3.1:latest']
@@ -7,7 +7,8 @@ const PREFERRED_MODELS = ['llama3.2:1b', 'llama3.2:latest', 'llama3.1:latest']
 const KEEP_ALIVE = '30m'
 
 export class OllamaClient {
-  constructor(baseUrl = '/api/ollama') {
+  constructor(name = 'Alex', baseUrl = '/api/ollama') {
+    this.system = systemPrompt(name)
     this.baseUrl = baseUrl
     this.controller = null
     this.model = null
@@ -32,7 +33,7 @@ export class OllamaClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model,
-        messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: 'Hi' }],
+        messages: [{ role: 'system', content: this.system }, { role: 'user', content: 'Hi' }],
         stream: false,
         keep_alive: KEEP_ALIVE,
         options: { num_predict: 1 },
@@ -44,7 +45,7 @@ export class OllamaClient {
     this.controller = new AbortController()
 
     const allMessages = [
-      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: this.system },
       ...messages,
     ]
 

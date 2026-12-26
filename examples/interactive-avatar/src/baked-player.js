@@ -75,22 +75,29 @@ function featherMask(w, h, edge) {
   return c.canvas
 }
 
+/** Hold one cell for most of the way to the next, then switch over quickly. */
+const settle = (f) => { const t = Math.max(0, Math.min(1, (f - 0.5) / 0.6 + 0.5)); return t * t * (3 - 2 * t) }
+
 /**
- * Weights over the 16 mouth cells. open 0..1, shape -1 round .. 1 wide, press 0..1.
- * Cells are 3 lip shapes x 5 jaw openings, then pressed lips.
+ * Weights over the mouth cells. open 0..1, shape -1 round .. 1 wide, press 0..1.
+ * Cells are lip shapes (round to wide) x jaw openings, then pressed lips. The pack says how many of each.
+ * crisp: show one cell at a time where possible. Mixing photos of teeth looks like a double exposure.
  */
-export function mouthWeights({ open, shape, press }, steps) {
+export function mouthWeights({ open, shape, press }, { open: opens, shapes = 3, crisp = false }) {
   const out = []
-  const s = Math.max(-1, Math.min(1, shape)) + 1, row = Math.min(1, Math.floor(s)), fr = s - row
-  const o = Math.max(0, Math.min(1, open)) * (steps - 1), col = Math.min(steps - 2, Math.floor(o)), fc = o - col
-  const p = Math.max(0, Math.min(1, press))
+  const steps = opens.length
+  const s = (Math.max(-1, Math.min(1, shape)) + 1) / 2 * (shapes - 1), row = Math.min(shapes - 2, Math.floor(s)), fr = crisp ? settle(s - row) : s - row
+  const o = Math.max(0, Math.min(1, open))
+  let col = 0; while (col < steps - 2 && o >= opens[col + 1]) col++
+  const f = (o - opens[col]) / (opens[col + 1] - opens[col]), fc = crisp ? settle(f) : f
+  const p = crisp ? settle(Math.max(0, Math.min(1, press))) : Math.max(0, Math.min(1, press))
   for (const [r, wr] of [[row, 1 - fr], [row + 1, fr]]) {
     for (const [c, wc] of [[col, 1 - fc], [col + 1, fc]]) {
       const w = wr * wc * (1 - p)
       if (w > 0.004) out.push([r * steps + c, w])
     }
   }
-  if (p > 0.004) out.push([15, p])
+  if (p > 0.004) out.push([shapes * steps, p])
   return out
 }
 
@@ -133,6 +140,10 @@ export class BakedPlayer {
     const pack = await this.loadPack(name)
     await pack.prefetch(Math.floor(this.pose()) + 1 < pack.poses.length ? Math.floor(this.pose()) + 1 : 0)
     while (this.fade < 1) await new Promise((r) => setTimeout(r, 30))
+    if (pack.crisp) {
+      await pack.prefetch((Math.floor(this.pose()) + 2) % pack.poses.length)
+      await this.closeLids()
+    }
     if (this.wanted !== name || this.current === pack) return
     this.previous = this.current; this.current = pack; this.emotion = name; this.fade = 0
   }
@@ -154,6 +165,13 @@ export class BakedPlayer {
     this.phase += this.speed * dt
   }
 
+  /** Blink now and wait for the lids to meet: photos of two moods show double eyes and brows if mixed in plain sight. */
+  async closeLids() {
+    for (let i = 0; i < 60 && !(this.blinkT >= 0.06 && this.blinkT <= 0.12); i++) {
+      if (this.blinkT < 0) this.blinkAt = this.time
+      await new Promise(requestAnimationFrame)
+    }
+  }
   blink(dt) {
     if (this.blinkT < 0) {
       if (this.time >= this.blinkAt) this.blinkT = 0
@@ -167,7 +185,7 @@ export class BakedPlayer {
 
   /** Draw a pose's live mouth and lids over ctx, at the given opacity. */
   drawFace(ctx, pack, layers, mouth, lid, alpha) {
-    const { mouth: M, eyes: E } = pack
+    const { mouth: M, eyes: E, cols = 4 } = pack
     ctx.globalAlpha = alpha
     if (this.mouth.open > 0.004 || Math.abs(this.mouth.shape) > 0.01 || this.mouth.press > 0.01) {
       const c = this.mouthPatch
@@ -175,7 +193,7 @@ export class BakedPlayer {
       let sum = 0
       for (const [cell, w] of mouth) {
         sum += w; c.globalAlpha = w / sum
-        c.drawImage(layers.mouth, (cell % 4) * M.w, (cell >> 2) * M.h, M.w, M.h, 0, 0, M.w, M.h)
+        c.drawImage(layers.mouth, (cell % cols) * M.w, Math.floor(cell / cols) * M.h, M.w, M.h, 0, 0, M.w, M.h)
       }
       c.globalAlpha = 1; c.globalCompositeOperation = 'destination-in'; c.drawImage(this.mouthMask, 0, 0)
       ctx.drawImage(c.canvas, layers.m[0], layers.m[1])
@@ -221,18 +239,21 @@ export class BakedPlayer {
     // Lips meet faster than the jaw swings.
     m.open = approach(m.open, g.open, 26, dt); m.shape = approach(m.shape, g.shape, 18, dt); m.press = approach(m.press, g.press, 40, dt)
     this.energy = approach(this.energy, g.open, 5, dt)
-    const lid = this.blink(dt), weights = mouthWeights(m, this.current.open.length), p = this.pose()
+    const lid = this.blink(dt), weights = mouthWeights(m, this.current), p = this.pose()
 
     const drawn = this.drawPose(this.out, this.current, p, weights, lid)
     this.stats.frames++
     if (!drawn) { this.phase = before; this.stats.held++; return }
     if (this.fade < 1) {
-      this.fade = Math.min(1, this.fade + dt / 0.35)
+      this.fade = Math.min(1, this.fade + dt / (this.current.crisp ? 0.1 : 0.35))
       if (this.fade < 1 && this.drawPose(this.fading, this.previous, p, weights, lid)) {
         this.out.globalAlpha = 1 - this.fade; this.out.drawImage(this.fading.canvas, 0, 0); this.out.globalAlpha = 1
       }
       if (this.fade >= 1) { this.previous.release(); this.previous = null }
     }
+
+    // A pack with a real room behind the person has its body motion baked in: moving the whole picture would shake the room.
+    if (this.current.still) { this.stats.work += performance.now() - t0; return }
 
     // Body motion on top of the baked head motion: breathing, slow sway, nod. No rotation: too slow without a GPU.
     let dy = Math.sin(this.time * 1.45) * 1.1 - this.energy * 1.5

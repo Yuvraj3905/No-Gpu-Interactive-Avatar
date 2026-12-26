@@ -17,3 +17,9 @@ test('whole words and their usual endings set the emotion', () => {
   all('thinking', ['Hmm, let me think.', 'Well, perhaps.', 'Consider this.'])
   all('fearful', ['That is scary.', 'She feared the dark.'])
 })
+
+test('grief reads as sad', () => {
+  assert.equal(detectEmotion("It's normal to grieve the loss of a pet."), 'sad')
+  assert.equal(detectEmotion('Grieving takes time.'), 'sad')
+  assert.equal(detectEmotion('Weight loss needs patience.'), 'neutral')
+})
