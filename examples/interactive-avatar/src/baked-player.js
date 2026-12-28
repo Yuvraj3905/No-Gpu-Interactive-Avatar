@@ -6,20 +6,78 @@
  * the two nearest poses, with the mouth and lids mixed to the exact weights
  * requested. Images are decoded a few poses ahead, off the main thread.
  */
+/** Shoulder motion of still packs, in pixels of the frame: rows from the neck down slide sideways, reaching full strength BODY_RISE lower. */
+const BODY_TOP = 640, BODY_RISE = 170, BODY_STRIP = 8
+/** How much of the head's sideways travel the shoulders copy. 0 turns the follow off. */
+const BODY_FOLLOW = 0.22
 /** Poses kept decoded on each side of the current one: the motion can run both ways. */
 const LOOKAHEAD = 4
 const mod = (a, n) => ((a % n) + n) % n
 const approach = (v, target, rate, dt) => v + (target - v) * (1 - Math.exp(-rate * dt))
+const ease = (t) => t * t * (3 - 2 * t)
+/** Critically damped spring, exact for any frame time. Unlike approach() it also eases in, the way a jaw starts to move. Returns [value, speed]. */
+export function spring(x, v, target, rate, dt) {
+  const d = x - target, k = (v + rate * d) * dt, e = Math.exp(-rate * dt)
+  return [target + (d + k) * e, (v - rate * k) * e]
+}
+
+const RB = 0xff00ff
+/**
+ * Colour of packed RGBA photo D (w wide) at a point between pixels. This runs for every moved pixel, so it is
+ * whole-number maths with weights out of 128: red and blue are mixed in one go and nothing leaves 31 bits.
+ */
+function tap(D, w, px, py) {
+  const ix = px | 0, iy = py | 0, tx = ((px - ix) * 128) | 0, ty = ((py - iy) * 128) | 0, i = iy * w + ix
+  const w11 = (tx * ty) >> 7, w10 = tx - w11, w01 = ty - w11, w00 = 128 - tx - ty + w11
+  const a = D[i], b = D[i + 1], c = D[i + w], d = D[i + w + 1]
+  return (((a & RB) * w00 + (b & RB) * w10 + (c & RB) * w01 + (d & RB) * w11) >> 7 & RB)
+    | (((a >> 8 & 255) * w00 + (b >> 8 & 255) * w10 + (c >> 8 & 255) * w01 + (d >> 8 & 255) * w11) >> 7 << 8)
+}
+
+/**
+ * Mix photo A into photo B at s = 0..1 by sliding pixels along F instead of fading them, so a brow moves up
+ * rather than showing twice. Photos are w x h, one Int32 per RGBA pixel (signed keeps the maths in whole numbers). F holds one (x, y) move in pixels,
+ * from A to B, per cell x cell block; the photos start (ox, oy) pixels into F's area. Still parts are a plain fade.
+ */
+export function morphPixels(A, B, O, w, h, F, gw, gh, cell, s, ox = 0, oy = 0) {
+  const s7 = Math.round(s * 128), r7 = 128 - s7, r = 1 - s, xm = w - 1.001, ym = h - 1.001, row = gw * 2
+  const gx = new Int32Array(w), fx = new Float32Array(w), U = new Float32Array(gw), V = new Float32Array(gw)
+  for (let x = 0; x < w; x++) { const g = Math.max(0, Math.min(gw - 1, (x + ox + 0.5) / cell - 0.5)); gx[x] = Math.min(gw - 2, g | 0); fx[x] = g - gx[x] }
+  for (let y = 0, o = 0; y < h; y++) {
+    const g = Math.max(0, Math.min(gh - 1, (y + oy + 0.5) / cell - 0.5)), g0 = Math.min(gh - 2, g | 0), fy = g - g0
+    for (let k = 0, i = g0 * row; k < gw; k++, i += 2) { U[k] = F[i] + (F[i + row] - F[i]) * fy; V[k] = F[i + 1] + (F[i + row + 1] - F[i + 1]) * fy }
+    for (let x = 0; x < w; x++, o++) {
+      const k = gx[x], u = U[k] + (U[k + 1] - U[k]) * fx[x], v = V[k] + (V[k + 1] - V[k]) * fx[x]
+      let a = A[o], b = B[o]
+      if (u * u + v * v > 0.2) { // under half a pixel nobody sees a move
+        // A's pixel has come s of the way, B's has the rest still to go.
+        a = tap(A, w, Math.max(0, Math.min(xm, x - s * u)), Math.max(0, Math.min(ym, y - s * v)))
+        b = tap(B, w, Math.max(0, Math.min(xm, x + r * u)), Math.max(0, Math.min(ym, y + r * v)))
+      }
+      O[o] = 0xff000000 | (((a & RB) * r7 + (b & RB) * s7 + 0x400040) >> 7 & RB) | (((a >> 8 & 255) * r7 + (b >> 8 & 255) * s7 + 64) >> 7 << 8)
+    }
+  }
+}
 
 class Pack {
-  static async load(url) {
+  static async load(url, flow) {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`Missing avatar pack ${url}. Run "pnpm bake" first.`)
     const buf = await res.arrayBuffer(), len = new Uint32Array(buf, 0, 1)[0]
     const p = new Pack()
     Object.assign(p, JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))))
     p.buf = buf; p.start = 4 + len; p.cache = new Map()
+    p.mx = p.poses.reduce((s, q) => s + q.m[0], 0) / p.poses.length
+    if (flow) p.flow = await Pack.loadFlow(url.replace(/\.pack$/, '.flow')).catch((err) => console.warn(`No ${url} flow, fading instead:`, err.message))
     return p
+  }
+
+  /** How far each part of the face sits from the neutral pack, per pose. Written by bake/maya/flows.py. */
+  static async loadFlow(url) {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`status ${res.status}`)
+    const buf = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(), len = new Uint32Array(buf, 0, 1)[0]
+    return { ...JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))), data: new Int8Array(buf, 4 + len) }
   }
 
   /** Decoded layers of pose i, or undefined while decoding. */
@@ -102,11 +160,12 @@ export function mouthWeights({ open, shape, press }, { open: opens, shapes = 3, 
 }
 
 export class BakedPlayer {
-  constructor(container, baseUrl = './baked/') {
-    this.baseUrl = baseUrl; this.container = container; this.packs = new Map()
-    this.mouth = { open: 0, shape: 0, press: 0 }; this.mouthTarget = { ...this.mouth }
+  /** flows: every pack but neutral has a .flow beside it, so moods morph into each other instead of cutting. */
+  constructor(container, baseUrl = './baked/', flows = false) {
+    this.baseUrl = baseUrl; this.container = container; this.packs = new Map(); this.flows = flows
+    this.mouth = { open: 0, shape: 0, press: 0 }; this.mouthTarget = { ...this.mouth }; this.mouthSpeed = { open: 0, shape: 0, press: 0 }
     this.time = 0; this.phase = 0; this.speed = 0.6; this.speedTarget = 0.6; this.turnAt = 2; this.blinkAt = 1.5; this.blinkT = -1; this.nod = -1; this.energy = 0
-    this.fade = 1; this.stats = { frames: 0, held: 0, work: 0 }
+    this.fade = 1; this.fadeTime = 0.35; this.stats = { frames: 0, held: 0, work: 0 }
     this.loop = this.loop.bind(this)
   }
 
@@ -115,7 +174,7 @@ export class BakedPlayer {
     await pack.prefetch(0)
     const { size, mouth, eyes } = pack
     this.out = cpuCanvas(size, size); this.container.appendChild(this.out.canvas)
-    this.fading = cpuCanvas(size, size)
+    this.fading = cpuCanvas(size, size); this.body = cpuCanvas(size, size - BODY_TOP)
     this.container.style.overflow = 'hidden'
     this.out.canvas.style.transformOrigin = '50% 100%'
     this.mouthPatch = cpuCanvas(mouth.w, mouth.h); this.mouthMask = featherMask(mouth.w, mouth.h, size * 0.04)
@@ -126,26 +185,28 @@ export class BakedPlayer {
 
   loadPack(name) {
     if (!this.packs.has(name)) {
-      const p = Pack.load(`${this.baseUrl}${name}.pack`)
+      const p = Pack.load(`${this.baseUrl}${name}.pack`, this.flows && name !== 'neutral')
       p.catch(() => this.packs.delete(name))
       this.packs.set(name, p)
     }
     return this.packs.get(name)
   }
 
-  /** Crossfade to another emotion once its pack is ready. The latest call wins. */
-  async setEmotion(name) {
+  /** Change to another emotion over the given seconds, once its pack is ready. The latest call wins. */
+  async setEmotion(name, seconds = 0.45) {
     if (this.wanted === name) return
     this.wanted = name
     const pack = await this.loadPack(name)
     await pack.prefetch(Math.floor(this.pose()) + 1 < pack.poses.length ? Math.floor(this.pose()) + 1 : 0)
     while (this.fade < 1) await new Promise((r) => setTimeout(r, 30))
-    if (pack.crisp) {
+    // Without flows the change is a cut hidden behind a blink.
+    if (pack.crisp && !this.flows) {
       await pack.prefetch((Math.floor(this.pose()) + 2) % pack.poses.length)
       await this.closeLids()
     }
     if (this.wanted !== name || this.current === pack) return
     this.previous = this.current; this.current = pack; this.emotion = name; this.fade = 0
+    this.fadeTime = this.flows ? seconds : pack.crisp ? 0.1 : 0.35
   }
 
   setMouth(target) { this.mouthTarget = { open: 0, shape: 0, press: 0, ...target } }
@@ -225,6 +286,50 @@ export class BakedPlayer {
     return true
   }
 
+  /** The part of the face that moves, part-way (s) from the previous mood to the current one. Undefined when there are no flows. */
+  morph(p, s) {
+    const meta = this.current.flow ?? this.previous.flow
+    if (!meta) return
+    const [gw, gh] = meta.grid, n = gw * gh * 2, i = Math.floor(p), t = p - i, j = mod(i + 1, meta.poses), cell = meta.box[2] / gw
+    const F = this.flow ??= new Float32Array(n)
+    F.fill(0)
+    for (const [pack, sign] of [[this.current, 1], [this.previous, -1]]) {
+      if (!pack.flow) continue
+      const D = pack.flow.data, a = i * n, b = j * n, ka = sign * (1 - t) / meta.q, kb = sign * t / meta.q
+      for (let k = 0; k < n; k++) F[k] += D[a + k] * ka + D[b + k] * kb
+    }
+    let x0 = gw, x1 = -1, y0 = gh, y1 = -1
+    for (let k = 0; k < n; k += 2) {
+      if (Math.abs(F[k]) + Math.abs(F[k + 1]) < 0.4) continue
+      const gx = (k / 2) % gw, gy = Math.floor(k / 2 / gw)
+      if (gx < x0) x0 = gx; if (gx > x1) x1 = gx; if (gy < y0) y0 = gy; if (gy > y1) y1 = gy
+    }
+    if (x1 < 0) return
+    // One cell of margin: the move fades out between cell centres.
+    const ox = Math.max(0, x0 - 1) * cell, oy = Math.max(0, y0 - 1) * cell, w = Math.min(gw, x1 + 2) * cell - ox, h = Math.min(gh, y1 + 2) * cell - oy
+    const x = meta.box[0] + ox, y = meta.box[1] + oy, words = (d) => new Int32Array(d.data.buffer)
+    if (this.morphed?.width !== w || this.morphed.height !== h) this.morphed = this.out.createImageData(w, h)
+    morphPixels(words(this.fading.getImageData(x, y, w, h)), words(this.out.getImageData(x, y, w, h)), words(this.morphed), w, h, F, gw, gh, cell, s, ox, oy)
+    return { image: this.morphed, x, y }
+  }
+
+  /**
+   * A pack with a real room behind the person cannot move as a whole picture: the room would shake.
+   * Instead the shoulders follow the head a little and shift weight slowly. Rows below the neck slide
+   * sideways, most in the middle and not at all at the picture edges, so the room stays put.
+   */
+  lean(px) {
+    const N = this.out.canvas.width, b = this.body, L = N * 0.25, R = N * 0.75
+    b.drawImage(this.out.canvas, 0, -BODY_TOP)
+    for (let y = BODY_TOP; y < N; y += BODY_STRIP) {
+      const d = px * ease(Math.min(1, (y + BODY_STRIP / 2 - BODY_TOP) / BODY_RISE)), sy = y - BODY_TOP
+      if (Math.abs(d) < 0.03) continue
+      this.out.drawImage(b.canvas, 0, sy, L, BODY_STRIP, 0, y, L + d, BODY_STRIP)
+      this.out.drawImage(b.canvas, L, sy, R - L, BODY_STRIP, L + d, y, R - L, BODY_STRIP)
+      this.out.drawImage(b.canvas, R, sy, N - R, BODY_STRIP, R + d, y, N - R - d, BODY_STRIP)
+    }
+  }
+
   loop(now) {
     this.raf = requestAnimationFrame(this.loop)
     this.step(Math.min(0.1, (now - this.last) / 1000)); this.last = now
@@ -237,7 +342,7 @@ export class BakedPlayer {
     this.time += dt; this.drift(dt)
     const m = this.mouth, g = this.mouthTarget
     // Lips meet faster than the jaw swings.
-    m.open = approach(m.open, g.open, 26, dt); m.shape = approach(m.shape, g.shape, 18, dt); m.press = approach(m.press, g.press, 40, dt)
+    for (const [k, rate] of [['open', 36], ['shape', 24], ['press', 55]]) [m[k], this.mouthSpeed[k]] = spring(m[k], this.mouthSpeed[k], g[k], rate, dt)
     this.energy = approach(this.energy, g.open, 5, dt)
     const lid = this.blink(dt), weights = mouthWeights(m, this.current), p = this.pose()
 
@@ -245,15 +350,22 @@ export class BakedPlayer {
     this.stats.frames++
     if (!drawn) { this.phase = before; this.stats.held++; return }
     if (this.fade < 1) {
-      this.fade = Math.min(1, this.fade + dt / (this.current.crisp ? 0.1 : 0.35))
-      if (this.fade < 1 && this.drawPose(this.fading, this.previous, p, weights, lid)) {
-        this.out.globalAlpha = 1 - this.fade; this.out.drawImage(this.fading.canvas, 0, 0); this.out.globalAlpha = 1
+      this.fade = Math.min(1, this.fade + dt / this.fadeTime)
+      if (this.fade < 1 && this.drawPose(this.fading, this.previous, p, mouthWeights(m, this.previous), lid)) {
+        const s = ease(this.fade), face = this.morph(p, s)
+        this.out.globalAlpha = 1 - s; this.out.drawImage(this.fading.canvas, 0, 0); this.out.globalAlpha = 1
+        if (face) this.out.putImageData(face.image, face.x, face.y)
       }
       if (this.fade >= 1) { this.previous.release(); this.previous = null }
     }
 
-    // A pack with a real room behind the person has its body motion baked in: moving the whole picture would shake the room.
-    if (this.current.still) { this.stats.work += performance.now() - t0; return }
+    if (this.current.still) {
+      const i = Math.floor(p), a = this.current.poses[i].m[0], b = this.current.poses[mod(i + 1, this.current.poses.length)].m[0]
+      const head = a + (b - a) * (p - i) - this.current.mx, lively = Math.min(1, this.energy * 3)
+      this.lean(head * BODY_FOLLOW + (1.5 + 1.5 * lively) * Math.sin(this.time * 0.53) + Math.sin(this.time * 0.31 + 1))
+      this.stats.work += performance.now() - t0
+      return
+    }
 
     // Body motion on top of the baked head motion: breathing, slow sway, nod. No rotation: too slow without a GPU.
     let dy = Math.sin(this.time * 1.45) * 1.1 - this.energy * 1.5

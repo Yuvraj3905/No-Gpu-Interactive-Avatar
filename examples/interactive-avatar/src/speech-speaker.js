@@ -63,7 +63,7 @@ export class SpeechSpeaker {
       this.ac.onFrame(() => {
         const t = clock()
         if (t >= end) return resolve()
-        const m = sampleTrack(speech.track, t)
+        const m = sampleTrack(speech.track, t, 0.07)
         const loud = speech.env ? speech.env[Math.max(0, Math.min(speech.env.length - 1, Math.round((t + 0.03) * 100)))] : 0.8
         const shape = sampleTrack(speech.track, t, 0.11).shape // lips round or spread before the sound starts
         this.ac.setMouth({ ...m, shape, open: Math.min(1, m.open * (0.45 + 0.95 * loud)) })

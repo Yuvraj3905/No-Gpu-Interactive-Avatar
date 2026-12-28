@@ -6,6 +6,8 @@ export const AVATARS = {
     name: 'Maya', packs: './baked/maya/', emotions: ['neutral', 'happy', 'surprised', 'sad', 'angry'],
     /** Thinking is a run of short glances instead of one fixed look. No mouth shapes in these packs. */
     glances: ['glance_down', 'glance_side', 'glance_up'],
+    /** Each mood has a .flow file (bake/maya/flows.py), so moods morph into each other. */
+    morph: true,
     voice: 'en-US-AvaNeural', generated: true,
   },
 }

@@ -100,7 +100,8 @@ export function envelope(samples, sampleRate) {
     for (let k = i * hop; k < end; k++) s += samples[k] * samples[k]
     e[i] = Math.sqrt(s / hop); if (e[i] > peak) peak = e[i]
   }
-  return e.map((v) => Math.min(1, v / (peak * 0.6)))
+  // Averaged over 70 ms: raw loudness flutters faster than a jaw can move.
+  return e.map((_, i) => { let s = 0; for (let k = i - 3; k <= i + 3; k++) s += e[Math.max(0, Math.min(n - 1, k))]; return Math.min(1, s / 7 / (peak * 0.6)) })
 }
 
 /** Fallback timings when the voice gives none: spread words over the voiced part of the audio. */

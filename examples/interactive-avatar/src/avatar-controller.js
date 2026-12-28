@@ -14,7 +14,7 @@ export function nextGlance(glances, last, random = Math.random) {
 export class AvatarController {
   constructor(container, avatar) {
     this.avatar = avatar
-    this.player = new BakedPlayer(container, avatar.packs)
+    this.player = new BakedPlayer(container, avatar.packs, avatar.morph)
   }
 
   async init() {
@@ -33,14 +33,15 @@ export class AvatarController {
 
   /** Look at the person, glance away for a moment, look back, and so on until the mood changes. */
   think() {
-    const show = (pack) => this.player.setEmotion(pack).catch((err) => console.warn(err.message))
+    // Eyes dart: a glance is far quicker than a change of mood.
+    const show = (pack, seconds = 0.16) => this.player.setEmotion(pack, seconds).catch((err) => console.warn(err.message))
     const away = () => {
       this.glance = nextGlance(this.avatar.glances, this.glance)
       show(this.glance)
       this.glanceTimer = setTimeout(back, between(1100, 2400))
     }
     const back = () => { show('neutral'); this.glanceTimer = setTimeout(away, between(900, 2200)) }
-    show('neutral')
+    show('neutral', 0.45)
     this.glanceTimer = setTimeout(away, between(250, 800))
   }
 

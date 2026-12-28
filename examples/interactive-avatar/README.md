@@ -73,6 +73,11 @@ Maya comes from one generated portrait. The scripts are in `bake/maya/`:
    kept, so it can be stopped and restarted. Set `LP_CODE` to the LivePortrait code.
 3. `densify.py <mood>...` adds in-between mouth shapes (16 become 36). No GPU needed.
    The `glance_*` packs, used while thinking, skip this step.
+4. `flows.py <folder with the packs>` writes a `.flow` file beside every pack but neutral (2 MB in
+   all, about 90 seconds, no GPU). It records how far each part of the face moves between neutral and
+   that mood. The player uses it to slide brows and lips into place when the mood changes, instead of
+   cutting behind a blink. Run it again whenever a pack changes. Without the files, set `morph: false`
+   in `src/avatars.js`.
 
 Copy the packs to `public/baked/maya/`. The portrait used is `bake/maya/portrait.png`;
 the scripts expect it at `faces/11.png`. Model files are not in git. On a 3 GB GTX 1050 a speaking mood takes about 30 minutes.
