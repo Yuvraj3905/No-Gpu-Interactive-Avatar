@@ -100,4 +100,27 @@ describe('FLAMEModel', () => {
     expect(model.getFaces()).toBe(assets.faces)
     expect(model.getFaceCount()).toBe(6)
   })
+
+  it('jaw pose moves jaw-weighted vertices and leaves the rest of the head still', () => {
+    const assets = createMockFLAMEAssets(2, 1)
+    assets.templateVertices.set([0, 0, 1, 0, 0, 1])
+    assets.lbsWeights[0 * 5 + 1] = 1 // vertex 0: neck/head
+    assets.lbsWeights[1 * 5 + 2] = 1 // vertex 1: jaw
+    const params = createNeutralParams()
+    params.jawPose[0] = Math.PI / 2
+    const out = new FLAMEModel(assets).deform({ params: new Float32Array(300) }, params)
+    expect([...out.slice(0, 3)]).toEqual([0, 0, 1])
+    expect(out[4]).toBeCloseTo(-1)
+    expect(out[5]).toBeCloseTo(0)
+  })
+
+  it('neck pose carries the jaw and eyes with it', () => {
+    const assets = createMockFLAMEAssets(3, 1)
+    assets.templateVertices.set([0, 0, 1, 0, 0, 1, 0, 0, 1])
+    for (let v = 0; v < 3; v++) assets.lbsWeights[v * 5 + v + 1] = 1
+    const params = createNeutralParams()
+    params.neckPose[1] = Math.PI / 2
+    const out = new FLAMEModel(assets).deform({ params: new Float32Array(300) }, params)
+    for (let v = 0; v < 3; v++) expect(out[v * 3]).toBeCloseTo(1)
+  })
 })
