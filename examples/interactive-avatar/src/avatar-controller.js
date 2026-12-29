@@ -18,10 +18,8 @@ export class AvatarController {
   }
 
   async init() {
+    // Other moods load the first time they are shown: most visits never see them all.
     await this.player.init('neutral')
-    // Load the rest quietly, one at a time, so later changes are instant.
-    ;(async () => { for (const e of [...(this.avatar.glances ?? []), ...this.avatar.emotions.slice(1)]) await this.player.loadPack(e) })()
-      .catch((err) => console.warn(err.message))
   }
 
   setEmotion(name) {

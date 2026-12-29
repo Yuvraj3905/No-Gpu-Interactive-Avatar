@@ -12,6 +12,8 @@ const BODY_TOP = 640, BODY_RISE = 170, BODY_STRIP = 8
 const BODY_FOLLOW = 0.22
 /** Poses kept decoded on each side of the current one: the motion can run both ways. */
 const LOOKAHEAD = 4
+/** Poses fetched ahead on each side, about a second of head travel. Fewer saves download on moods shown briefly; too few and the head waits for the network. */
+const FETCH_AHEAD = 16
 const mod = (a, n) => ((a % n) + n) % n
 const approach = (v, target, rate, dt) => v + (target - v) * (1 - Math.exp(-rate * dt))
 const ease = (t) => t * t * (3 - 2 * t)
@@ -59,14 +61,29 @@ export function morphPixels(A, B, O, w, h, F, gw, gh, cell, s, ox = 0, oy = 0) {
   }
 }
 
+const LAYERS = ['base', 'mouth', 'eyes']
+/** Enough of a pack's start to hold its list of poses. */
+const HEAD = 32768
+
+/** Bytes first..last of a file. whole: the server ignored the range and sent the entire file. */
+async function bytes(url, first, last) {
+  const res = await fetch(url, { headers: { Range: `bytes=${first}-${last}` } })
+  if (!res.ok) throw new Error(`Missing avatar pack ${url}. Run "pnpm bake" first.`)
+  return { buf: await res.arrayBuffer(), whole: res.status !== 206 }
+}
+
+/**
+ * One mood. Only the list of poses is read at first. A pose's images are fetched when the head gets near it,
+ * so a mood shows after a few hundred KB instead of the whole file, and a mood nobody sees costs nothing.
+ */
 class Pack {
   static async load(url, flow) {
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`Missing avatar pack ${url}. Run "pnpm bake" first.`)
-    const buf = await res.arrayBuffer(), len = new Uint32Array(buf, 0, 1)[0]
+    let head = await bytes(url, 0, HEAD - 1), len = new Uint32Array(head.buf, 0, 1)[0]
+    if (!head.whole && head.buf.byteLength < 4 + len) head = await bytes(url, 0, 3 + len)
     const p = new Pack()
-    Object.assign(p, JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))))
-    p.buf = buf; p.start = 4 + len; p.cache = new Map()
+    Object.assign(p, JSON.parse(new TextDecoder().decode(new Uint8Array(head.buf, 4, len))))
+    p.url = url; p.start = 4 + len; p.cache = new Map(); p.raw = new Map()
+    if (head.whole) p.buf = head.buf
     p.mx = p.poses.reduce((s, q) => s + q.m[0], 0) / p.poses.length
     if (flow) p.flow = await Pack.loadFlow(url.replace(/\.pack$/, '.flow')).catch((err) => console.warn(`No ${url} flow, fading instead:`, err.message))
     return p
@@ -80,18 +97,32 @@ class Pack {
     return { ...JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))), data: new Int8Array(buf, 4 + len) }
   }
 
-  /** Decoded layers of pose i, or undefined while decoding. */
+  /** The file bytes of pose i as { buf, off }: a layer [o, n] is at buf[off + o .. off + o + n]. Fetched once, in one request. */
+  bytes(i) {
+    if (this.buf) return Promise.resolve({ buf: this.buf, off: this.start })
+    if (!this.raw.has(i)) {
+      const parts = LAYERS.map((k) => this.poses[i][k]).filter(Boolean)
+      const first = Math.min(...parts.map(([o]) => o)), last = Math.max(...parts.map(([o, n]) => o + n)) - 1
+      const got = bytes(this.url, this.start + first, this.start + last).then(({ buf, whole }) => whole ? { buf: this.buf = buf, off: this.start } : { buf, off: -first })
+      // Offline or a dropped request: try again, but not on every frame.
+      got.catch(() => setTimeout(() => this.raw.delete(i), 1000))
+      this.raw.set(i, got)
+    }
+    return this.raw.get(i)
+  }
+
+  /** Decoded layers of pose i, or undefined while loading. A pack that never speaks has no mouth layer. */
   get(i) {
     const hit = this.cache.get(i)
     if (hit) return hit.layers
-    const image = ([o, n]) => createImageBitmap(new Blob([new Uint8Array(this.buf, this.start + o, n)], { type: 'image/webp' }))
-    const entry = { layers: undefined }
+    const entry = { layers: undefined }, pose = this.poses[i]
     this.cache.set(i, entry)
-    const pose = this.poses[i]
-    entry.ready = Promise.all([image(pose.base), image(pose.mouth), image(pose.eyes)]).then(([base, mouth, eyes]) => {
-      if (this.cache.get(i) !== entry) return [base, mouth, eyes].forEach((b) => b.close())
-      entry.layers = { base, mouth, eyes, m: pose.m, e: pose.e }
-    })
+    entry.ready = this.bytes(i).then(({ buf, off }) => Promise.all(LAYERS.map((k) => pose[k] && createImageBitmap(new Blob([new Uint8Array(buf, off + pose[k][0], pose[k][1])], { type: 'image/webp' })))))
+      .then(([base, mouth, eyes]) => {
+        if (this.cache.get(i) !== entry) return [base, mouth, eyes].forEach((b) => b?.close())
+        entry.layers = { base, mouth, eyes, m: pose.m, e: pose.e }
+      })
+    entry.ready.catch(() => { if (this.cache.get(i) === entry) this.cache.delete(i) })
     return undefined
   }
 
@@ -101,14 +132,28 @@ class Pack {
     for (const [k, entry] of this.cache) {
       if (keep.has(k)) continue
       this.cache.delete(k)
-      if (entry.layers) for (const b of ['base', 'mouth', 'eyes']) entry.layers[b].close()
+      if (entry.layers) for (const b of LAYERS) entry.layers[b]?.close()
     }
     for (const k of keep) this.get(k)
+    this.fill(i)
     return this.cache.get(i).ready
   }
 
+  /** While this pack is on screen, fetch the poses around the current one, one request at a time, nearest first, so the head does not wait for the network. */
+  fill(i) {
+    if (this.filling || this.buf) return
+    const n = this.poses.length
+    for (let d = LOOKAHEAD; d <= Math.min(FETCH_AHEAD, n / 2); d++) {
+      const k = [mod(i + d, n), mod(i - d, n)].find((q) => !this.raw.has(q))
+      if (k === undefined) continue
+      this.filling = true
+      this.bytes(k).catch(() => new Promise((r) => setTimeout(r, 1000))).finally(() => { this.filling = false })
+      return
+    }
+  }
+
   release() {
-    for (const { layers } of this.cache.values()) if (layers) for (const b of ['base', 'mouth', 'eyes']) layers[b].close()
+    for (const { layers } of this.cache.values()) if (layers) for (const b of LAYERS) layers[b]?.close()
     this.cache.clear()
   }
 }
@@ -197,8 +242,12 @@ export class BakedPlayer {
     if (this.wanted === name) return
     this.wanted = name
     const pack = await this.loadPack(name)
-    await pack.prefetch(Math.floor(this.pose()) + 1 < pack.poses.length ? Math.floor(this.pose()) + 1 : 0)
     while (this.fade < 1) await new Promise((r) => setTimeout(r, 30))
+    // The mood's images come over the network. Wait for the two poses under the head right now, or the head would freeze mid-change.
+    for (let i; this.wanted === name; await new Promise(requestAnimationFrame)) {
+      pack.prefetch(i = Math.floor(this.pose()))
+      if (pack.get(i) && pack.get(mod(i + 1, pack.poses.length))) break
+    }
     // Without flows the change is a cut hidden behind a blink.
     if (pack.crisp && !this.flows) {
       await pack.prefetch((Math.floor(this.pose()) + 2) % pack.poses.length)
@@ -248,7 +297,7 @@ export class BakedPlayer {
   drawFace(ctx, pack, layers, mouth, lid, alpha) {
     const { mouth: M, eyes: E, cols = 4 } = pack
     ctx.globalAlpha = alpha
-    if (this.mouth.open > 0.004 || Math.abs(this.mouth.shape) > 0.01 || this.mouth.press > 0.01) {
+    if (layers.mouth && (this.mouth.open > 0.004 || Math.abs(this.mouth.shape) > 0.01 || this.mouth.press > 0.01)) {
       const c = this.mouthPatch
       c.globalCompositeOperation = 'source-over'
       let sum = 0
