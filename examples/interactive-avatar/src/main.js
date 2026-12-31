@@ -6,7 +6,7 @@ import { detectMix } from './emotion-detector.js'
 import { takePhrase } from './phrases.js'
 import { ChatStore } from './chat-store.js'
 import { UI } from './ui.js'
-import { pickAvatar } from './avatars.js'
+import { packsFor, pickAvatar, pickSize } from './avatars.js'
 
 /** A reply that opens by agreeing gets a nod. */
 const AGREES = /^(yes|yeah|yep|sure|of course|absolutely|exactly|right|certainly|definitely|correct)\b/i
@@ -15,10 +15,12 @@ async function main() {
   const ui = new UI()
   const chatStore = new ChatStore()
   const avatar = pickAvatar(location.search)
-  // For trying things out: ?model=smollm2:135m picks the chat model, ?voice=en-US-EmmaMultilingualNeural the voice.
+  // For trying things out: ?model=smollm2:135m picks the chat model, ?voice=en-US-EmmaMultilingualNeural the voice, ?size=1024 the frame size.
   const params = new URLSearchParams(location.search)
   document.title = document.querySelector('h1').textContent = `${avatar.name} - ${avatar.generated ? 'AI-generated person' : 'Interactive Avatar'}`
-  const avatarController = new AvatarController(document.getElementById('avatar-container'), avatar)
+  const net = navigator.connection ?? {}
+  const size = pickSize(avatar, location.search, { saveData: net.saveData, net: net.effectiveType, memory: navigator.deviceMemory, cores: navigator.hardwareConcurrency })
+  const avatarController = new AvatarController(document.getElementById('avatar-container'), avatar, packsFor(avatar, size))
   window.avatarController = avatarController // handy in the console
   const recognizer = new SpeechRecognizer()
   const ollama = new OllamaClient(avatar.name, undefined, params.get('model'))

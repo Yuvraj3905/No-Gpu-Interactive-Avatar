@@ -12,9 +12,9 @@ export function nextGlance(glances, last, random = Math.random) {
 }
 
 export class AvatarController {
-  constructor(container, avatar) {
+  constructor(container, avatar, packs = avatar.packs) {
     this.avatar = avatar
-    this.player = new BakedPlayer(container, avatar.packs, avatar.morph)
+    this.player = new BakedPlayer(container, packs, avatar.morph)
   }
 
   async init() {

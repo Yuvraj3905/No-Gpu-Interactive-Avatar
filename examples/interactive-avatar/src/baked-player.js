@@ -6,12 +6,19 @@
  * the two nearest poses, with the mouth and lids mixed to the exact weights
  * requested. Images are decoded a few poses ahead, off the main thread.
  */
-/** Shoulder motion of still packs, in pixels of the frame: rows from the neck down slide sideways, reaching full strength BODY_RISE lower. */
+/** Shoulder motion of still packs, in pixels of a 1024 frame: rows from the neck down slide sideways, reaching full strength BODY_RISE lower. */
 const BODY_TOP = 640, BODY_RISE = 170, BODY_STRIP = 8
 /** How much of the head's sideways travel the shoulders copy. 0 turns the follow off. */
 const BODY_FOLLOW = 0.22
-/** Nod of still packs, in pixels of the frame: the band that holds the head, and how far the chin dips. The band's sides fade out over the wall. */
+/** Nod of still packs, in pixels of a 1024 frame: the band that holds the head, and how far the chin dips. The band's sides fade out over the wall. */
 const NOD = { x: 180, w: 680, top: 120, chin: 560, neck: 640, end: 776, depth: 10, feather: 90, strip: 8 }
+/** The measures above for a frame of another size. Smaller packs are the same picture with fewer pixels. */
+function measures(size) {
+  const k = size / 1024, r = (v) => Math.round(v * k), strip = Math.max(2, r(BODY_STRIP))
+  return { k, bodyTop: r(BODY_TOP), bodyRise: BODY_RISE * k, strip, nod: { x: r(NOD.x), w: r(NOD.w), top: r(NOD.top), chin: r(NOD.chin), neck: r(NOD.neck), end: r(NOD.end), depth: NOD.depth * k, feather: r(NOD.feather) } }
+}
+/** Frame work, in ms, above which a slow device is given every second frame, and below which it gets them all again. */
+const SLOW_FRAME = 13, FAST_FRAME = 6
 /** Poses kept decoded on each side of the current one: the motion can run both ways. */
 const LOOKAHEAD = 4
 /** Poses fetched ahead on each side, about a second of head travel. Fewer saves download on moods shown briefly; too few and the head waits for the network. */
@@ -64,8 +71,8 @@ export function morphPixels(A, B, O, w, h, F, gw, gh, cell, s, ox = 0, oy = 0) {
 }
 
 const LAYERS = ['base', 'mouth', 'eyes']
-/** Enough of a pack's start to hold its list of poses. */
-const HEAD = 32768
+/** Enough of a pack's start to hold its list of poses and, in the small packs, the first frame as well: a picture from one request. */
+const HEAD = 49152
 
 /** Bytes first..last of a file. whole: the server ignored the range and sent the entire file. */
 async function bytes(url, first, last) {
@@ -118,7 +125,7 @@ class Pack {
     if (!head.whole && head.buf.byteLength < 4 + len) head = await bytes(url, 0, 3 + len)
     const p = new Pack()
     Object.assign(p, JSON.parse(new TextDecoder().decode(new Uint8Array(head.buf, 4, len))))
-    p.url = url; p.start = 4 + len; p.cache = new Map(); p.raw = new Map()
+    p.url = url; p.start = 4 + len; p.cache = new Map(); p.raw = new Map(); p.head = head.buf
     if (head.whole) p.buf = head.buf
     p.mx = p.poses.reduce((s, q) => s + q.m[0], 0) / p.poses.length
     if (flow) p.flow = await Pack.loadFlow(url.replace(/\.pack$/, '.flow')).catch((err) => console.warn(`No ${url} flow, fading instead:`, err.message))
@@ -133,6 +140,13 @@ class Pack {
     return { ...JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, len))), data: new Int8Array(buf, 4 + len) }
   }
 
+  /** The first frame alone, to show while the rest loads. Often it came with the list of poses and costs no request. */
+  async poster() {
+    const [o, n] = this.poses[0].base, at = this.start + o
+    const buf = at + n <= this.head.byteLength ? this.head.slice(at, at + n) : await bytes(this.url, at, at + n - 1).then((r) => r.whole ? r.buf.slice(at, at + n) : r.buf)
+    return createImageBitmap(new Blob([buf], { type: 'image/webp' }))
+  }
+
   /** The file bytes of pose i as { buf, off }: a layer [o, n] is at buf[off + o .. off + o + n]. Fetched once, in one request. */
   bytes(i) {
     if (this.buf) return Promise.resolve({ buf: this.buf, off: this.start })
@@ -145,6 +159,14 @@ class Pack {
       this.raw.set(i, got)
     }
     return this.raw.get(i)
+  }
+
+  /** The pose whose mouth shapes pose i uses. A small pack keeps them for every few poses only: a neighbour's look the same. */
+  mouthPose(i) { const e = this.mouthEvery ?? 1; return mod(Math.round(i / e) * e, this.poses.length) }
+
+  /** True when everything needed to draw between poses i and i + 1 is decoded. */
+  ready(i) {
+    return [i, mod(i + 1, this.poses.length)].every((j) => this.get(j) && (!this.mouthEvery || this.get(this.mouthPose(j))))
   }
 
   /** Decoded layers of pose i, or undefined while loading. A pack that never speaks has no mouth layer. */
@@ -254,17 +276,22 @@ export class BakedPlayer {
     this.baseUrl = baseUrl; this.container = container; this.packs = new Map(); this.flows = flows
     this.mouth = { open: 0, shape: 0, press: 0 }; this.mouthTarget = { ...this.mouth }; this.mouthSpeed = { open: 0, shape: 0, press: 0 }
     this.time = 0; this.phase = 0; this.speed = 0.6; this.speedTarget = 0.6; this.turnAt = 2; this.blinkAt = 1.5; this.blinkT = -1; this.nod = -1; this.energy = 0
-    this.level = 1; this.leg = { from: 1, to: 1, t: 1 }; this.fadeTime = 0.35; this.stats = { frames: 0, held: 0, work: 0 }
+    this.level = 1; this.leg = { from: 1, to: 1, t: 1 }; this.fadeTime = 0.35; this.stride = 1; this.tick = 0; this.cost = 0; this.stats = { frames: 0, held: 0, work: 0 }
     this.loop = this.loop.bind(this)
   }
 
   async init(emotion = 'neutral') {
     const pack = await this.loadPack(emotion)
-    await pack.prefetch(0)
     const { size, mouth, eyes } = pack
     this.out = cpuCanvas(size, size); this.container.appendChild(this.out.canvas)
-    this.fading = cpuCanvas(size, size); this.body = cpuCanvas(size, size - BODY_TOP)
-    this.head = cpuCanvas(NOD.w, NOD.end - NOD.top); this.headMask = sideMask(NOD.w, NOD.end - NOD.top, NOD.feather)
+    // A still picture at once: on a slow connection the poses that let her move take seconds more.
+    this.out.drawImage(await pack.poster(), 0, 0); this.stats.poster = performance.now()
+    // Then only the two poses she needs to start moving. Asking for more at once would share the connection and delay these.
+    pack.get(0); pack.get(1)
+    await Promise.all([0, 1].map((i) => pack.cache.get(i).ready))
+    const px = this.px = measures(size), nod = px.nod
+    this.fading = cpuCanvas(size, size); this.body = cpuCanvas(size, size - px.bodyTop)
+    this.head = cpuCanvas(nod.w, nod.end - nod.top); this.headMask = sideMask(nod.w, nod.end - nod.top, nod.feather)
     this.container.style.overflow = 'hidden'
     this.out.canvas.style.transformOrigin = '50% 100%'
     this.mouthPatch = cpuCanvas(mouth.w, mouth.h); this.mouthMask = featherMask(mouth.w, mouth.h, size * 0.04)
@@ -303,7 +330,7 @@ export class BakedPlayer {
         // The mood's images come over the network. Wait for the two poses under the head right now, or the head would freeze mid-change.
         for (let i; !stale(); await new Promise(requestAnimationFrame)) {
           pack.prefetch(i = Math.floor(this.pose()))
-          if (pack.get(i) && pack.get(mod(i + 1, pack.poses.length))) break
+          if (pack.ready(i)) break
         }
         // Without flows the change is a cut hidden behind a blink.
         if (pack.crisp && !this.flows) await this.closeLids()
@@ -361,45 +388,47 @@ export class BakedPlayer {
     return t < 0.08 ? t / 0.08 : t < 0.12 ? 1 : 1 - (t - 0.12) / 0.14
   }
 
-  /** Draw a pose's live mouth and lids over ctx, at the given opacity. */
-  drawFace(ctx, pack, layers, mouth, lid, alpha) {
-    const { mouth: M, eyes: E, cols = 4 } = pack
-    ctx.globalAlpha = alpha
-    if (layers.mouth && (this.mouth.open > 0.004 || Math.abs(this.mouth.shape) > 0.01 || this.mouth.press > 0.01)) {
-      const c = this.mouthPatch
-      c.globalCompositeOperation = 'source-over'
-      let sum = 0
-      for (const [cell, w] of mouth) {
-        sum += w; c.globalAlpha = w / sum
-        c.drawImage(layers.mouth, (cell % cols) * M.w, Math.floor(cell / cols) * M.h, M.w, M.h, 0, 0, M.w, M.h)
-      }
-      c.globalAlpha = 1; c.globalCompositeOperation = 'destination-in'; c.drawImage(this.mouthMask, 0, 0)
-      ctx.drawImage(c.canvas, layers.m[0], layers.m[1])
+  /** Draw the live mouth over ctx with its corner at (x, y), from a pose's sheet of mouth shapes. */
+  drawMouth(ctx, pack, sheet, x, y, mouth, alpha) {
+    if (!sheet || !(this.mouth.open > 0.004 || Math.abs(this.mouth.shape) > 0.01 || this.mouth.press > 0.01)) return
+    const { mouth: M, cols = 4 } = pack, c = this.mouthPatch
+    c.globalCompositeOperation = 'source-over'
+    let sum = 0
+    for (const [cell, w] of mouth) {
+      sum += w; c.globalAlpha = w / sum
+      c.drawImage(sheet, (cell % cols) * M.w, Math.floor(cell / cols) * M.h, M.w, M.h, 0, 0, M.w, M.h)
     }
-    if (lid > 0.01) {
-      const c = this.eyePatch, stops = [0, ...pack.blinks]
-      let k = 1; while (k < stops.length - 1 && lid > stops[k]) k++
-      const f = Math.min(1, (lid - stops[k - 1]) / (stops[k] - stops[k - 1]))
-      c.globalCompositeOperation = 'source-over'
-      if (k === 1) c.drawImage(layers.base, layers.e[0], layers.e[1], E.w, E.h, 0, 0, E.w, E.h)
-      else c.drawImage(layers.eyes, 0, (k - 2) * E.h, E.w, E.h, 0, 0, E.w, E.h)
-      c.globalAlpha = f; c.drawImage(layers.eyes, 0, (k - 1) * E.h, E.w, E.h, 0, 0, E.w, E.h)
-      c.globalAlpha = 1; c.globalCompositeOperation = 'destination-in'; c.drawImage(this.eyeMask, 0, 0)
-      ctx.drawImage(c.canvas, layers.e[0], layers.e[1])
-    }
-    ctx.globalAlpha = 1
+    c.globalAlpha = 1; c.globalCompositeOperation = 'destination-in'; c.drawImage(this.mouthMask, 0, 0)
+    ctx.globalAlpha = alpha; ctx.drawImage(c.canvas, x, y); ctx.globalAlpha = 1
+  }
+
+  /** Draw a pose's closing lids over ctx, at the given opacity. */
+  drawLids(ctx, pack, layers, lid, alpha) {
+    if (lid <= 0.01) return
+    const E = pack.eyes, c = this.eyePatch, stops = [0, ...pack.blinks]
+    let k = 1; while (k < stops.length - 1 && lid > stops[k]) k++
+    const f = Math.min(1, (lid - stops[k - 1]) / (stops[k] - stops[k - 1]))
+    c.globalCompositeOperation = 'source-over'
+    if (k === 1) c.drawImage(layers.base, layers.e[0], layers.e[1], E.w, E.h, 0, 0, E.w, E.h)
+    else c.drawImage(layers.eyes, 0, (k - 2) * E.h, E.w, E.h, 0, 0, E.w, E.h)
+    c.globalAlpha = f; c.drawImage(layers.eyes, 0, (k - 1) * E.h, E.w, E.h, 0, 0, E.w, E.h)
+    c.globalAlpha = 1; c.globalCompositeOperation = 'destination-in'; c.drawImage(this.eyeMask, 0, 0)
+    ctx.globalAlpha = alpha; ctx.drawImage(c.canvas, layers.e[0], layers.e[1]); ctx.globalAlpha = 1
   }
 
   /** Blend the two poses around p into ctx. Returns false if a pose is not decoded yet. */
   drawPose(ctx, pack, p, mouth, lid) {
-    const i = Math.floor(p), t = p - i
+    const i = Math.floor(p), t = p - i, j = mod(i + 1, pack.poses.length)
     pack.prefetch(i)
-    const a = pack.get(i), b = pack.get(mod(i + 1, pack.poses.length))
+    const a = pack.get(i), b = pack.get(j)
     if (!a || !b) return false
     ctx.drawImage(a.base, 0, 0)
-    ctx.globalAlpha = t; ctx.drawImage(b.base, 0, 0)
-    this.drawFace(ctx, pack, a, mouth, lid, 1)
-    this.drawFace(ctx, pack, b, mouth, lid, t)
+    ctx.globalAlpha = t; ctx.drawImage(b.base, 0, 0); ctx.globalAlpha = 1
+    const sa = pack.get(pack.mouthPose(i))?.mouth, sb = pack.get(pack.mouthPose(j))?.mouth
+    // Both poses borrow the same mouth shapes: draw them once, where the mouth is between the two.
+    if (sa === sb) this.drawMouth(ctx, pack, sa, a.m[0] + (b.m[0] - a.m[0]) * t, a.m[1] + (b.m[1] - a.m[1]) * t, mouth, 1)
+    else { this.drawMouth(ctx, pack, sa, a.m[0], a.m[1], mouth, 1); this.drawMouth(ctx, pack, sb, b.m[0], b.m[1], mouth, t) }
+    this.drawLids(ctx, pack, a, lid, 1); this.drawLids(ctx, pack, b, lid, t)
     return true
   }
 
@@ -436,14 +465,16 @@ export class BakedPlayer {
    * sideways, most in the middle and not at all at the picture edges, so the room stays put.
    */
   lean(px) {
-    const N = this.out.canvas.width, b = this.body, L = N * 0.25, R = N * 0.75
-    b.drawImage(this.out.canvas, 0, -BODY_TOP)
-    for (let y = BODY_TOP; y < N; y += BODY_STRIP) {
-      const d = px * ease(Math.min(1, (y + BODY_STRIP / 2 - BODY_TOP) / BODY_RISE)), sy = y - BODY_TOP
+    const N = this.out.canvas.width, b = this.body, L = N * 0.25, R = N * 0.75, { bodyTop: top, bodyRise: rise, strip } = this.px
+    b.drawImage(this.out.canvas, 0, -top)
+    // Thin strips where the slide grows, then everything below in one piece: from there every row moves the same.
+    for (let y = top, h; y < N; y += h) {
+      const flat = y >= top + rise, d = px * (flat ? 1 : ease((y + strip / 2 - top) / rise)), sy = y - top
+      h = flat ? N - y : strip
       if (Math.abs(d) < 0.03) continue
-      this.out.drawImage(b.canvas, 0, sy, L, BODY_STRIP, 0, y, L + d, BODY_STRIP)
-      this.out.drawImage(b.canvas, L, sy, R - L, BODY_STRIP, L + d, y, R - L, BODY_STRIP)
-      this.out.drawImage(b.canvas, R, sy, N - R, BODY_STRIP, R + d, y, N - R - d, BODY_STRIP)
+      this.out.drawImage(b.canvas, 0, sy, L, h, 0, y, L + d, h)
+      this.out.drawImage(b.canvas, L, sy, R - L, h, L + d, y, R - L, h)
+      this.out.drawImage(b.canvas, R, sy, N - R, h, R + d, y, N - R - d, h)
     }
   }
 
@@ -452,8 +483,8 @@ export class BakedPlayer {
    * crown, most at the chin, and the neck takes up the slack. The band's sides fade into the wall, so the room stays put.
    */
   dip(px) {
-    const { x, w, top, chin, neck, end, strip } = NOD, c = this.head
-    const d = (y) => px * (y < chin ? ease((y - top) / (chin - top)) : y < neck ? 1 : ease((end - y) / (end - neck)))
+    const { x, w, top, chin, neck, end } = this.px.nod, strip = this.px.strip, c = this.head
+    const d = (y) => px * (y < chin ? ease((y - top) / (chin - top)) : y < neck ? 1 : ease(Math.max(0, end - y) / (end - neck)))
     c.globalCompositeOperation = 'source-over'
     for (let y = top; y < end; y += strip) {
       const a = d(y), b = d(y + strip)
@@ -466,7 +497,13 @@ export class BakedPlayer {
 
   loop(now) {
     this.raf = requestAnimationFrame(this.loop)
+    // A slow device gets every second frame: a steady 30 a second looks better than an uneven 40.
+    // ponytail: judged by time spent in step(), which misses work the browser does after it. Measure real frame gaps if this misjudges.
+    if (this.stride > 1 && ++this.tick % this.stride) return
+    const t0 = performance.now()
     this.step(Math.min(0.1, (now - this.last) / 1000)); this.last = now
+    this.cost += (performance.now() - t0 - this.cost) * 0.05
+    if (this.cost > SLOW_FRAME) this.stride = 2; else if (this.cost < FAST_FRAME) this.stride = 1
   }
 
   step(dt) {
@@ -485,9 +522,11 @@ export class BakedPlayer {
 
     // Every pack on screen needs both poses around p. Until then keep the last picture: half a mix would flash.
     const packs = this.previous ? [this.current, this.previous] : [this.current]
-    const ready = packs.map((pack) => { pack.prefetch(i); return pack.get(i) && pack.get(mod(i + 1, pack.poses.length)) })
+    const ready = packs.map((pack) => { pack.prefetch(i); return pack.ready(i) })
     this.stats.frames++
-    if (!ready.every(Boolean)) { this.phase = before; this.stats.held++; return }
+    // The poses ahead have not arrived. Stay on this picture and turn back through the poses that have, as a head does anyway.
+    if (!ready.every(Boolean)) { this.phase = before; this.speed = 0; this.speedTarget = -this.speedTarget; this.stats.held++; return }
+    this.stats.first ??= performance.now()
     this.drawPose(this.out, this.current, p, mouthWeights(m, this.current), lid)
     if (this.previous) {
       this.drawPose(this.fading, this.previous, p, mouthWeights(m, this.previous), lid)
@@ -499,8 +538,8 @@ export class BakedPlayer {
     if (this.current.still) {
       const a = this.current.poses[i].m[0], b = this.current.poses[mod(i + 1, this.current.poses.length)].m[0]
       const head = a + (b - a) * (p - i) - this.current.mx, lively = Math.min(1, this.energy * 3)
-      if (nod) this.dip(nod * NOD.depth)
-      this.lean(head * BODY_FOLLOW + (1.5 + 1.5 * lively) * Math.sin(this.time * 0.53) + Math.sin(this.time * 0.31 + 1))
+      if (nod) this.dip(nod * this.px.nod.depth)
+      this.lean(head * BODY_FOLLOW + ((1.5 + 1.5 * lively) * Math.sin(this.time * 0.53) + Math.sin(this.time * 0.31 + 1)) * this.px.k)
       this.stats.work += performance.now() - t0
       return
     }
