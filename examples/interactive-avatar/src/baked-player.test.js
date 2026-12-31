@@ -35,3 +35,29 @@ test('the mouth spring starts gently, arrives and stays, whatever the frame time
     assert.ok(Math.abs(x - 1) < 0.01)
   }
 })
+
+import { mixGoal, planMix } from './baked-player.js'
+
+test('a mix of moods becomes a point between two packs', () => {
+  assert.deepEqual(mixGoal({}), { base: 'neutral', top: 'neutral', level: 1 })
+  assert.deepEqual(mixGoal({ happy: 1 }), { base: 'neutral', top: 'happy', level: 1 })
+  assert.deepEqual(mixGoal({ happy: 0.6 }), { base: 'neutral', top: 'happy', level: 0.6 })
+  assert.deepEqual(mixGoal({ happy: 0.5, surprised: 0.5 }), { base: 'happy', top: 'surprised', level: 0.5 })
+  assert.deepEqual(mixGoal({ sad: 0.2, happy: 0.6, angry: 0.1 }), { base: 'happy', top: 'sad', level: 0.25 }) // third mood dropped
+  assert.deepEqual(mixGoal({ happy: 0.5, surprised: 0.5 }, false), { base: 'neutral', top: 'happy', level: 1 }) // no flows: one mood
+})
+
+test('a pack is only swapped while it is invisible', () => {
+  const alone = (to) => ({ from: null, to, level: 1 })
+  assert.deepEqual(planMix(alone('neutral'), mixGoal({ happy: 1 })), [['go', 'happy', 1]])
+  assert.deepEqual(planMix(alone('happy'), mixGoal({ happy: 1 })), [])
+  assert.deepEqual(planMix(alone('neutral'), mixGoal({ happy: 0.6 })), [['go', 'happy', 0.6]])
+  assert.deepEqual(planMix(alone('happy'), mixGoal({ happy: 0.6 })), [['go', 'neutral', 0.4]])
+  assert.deepEqual(planMix(alone('neutral'), mixGoal({ happy: 0.5, surprised: 0.5 })), [['go', 'happy', 1], ['go', 'surprised', 0.5]])
+  const mild = { from: 'neutral', to: 'happy', level: 0.6 }
+  assert.deepEqual(planMix(mild, mixGoal({ happy: 0.3 })), [['level', 0.3]]) // same pair: just slide
+  assert.deepEqual(planMix(mild, mixGoal({ happy: 1 })), [['level', 1]])
+  assert.deepEqual(planMix(mild, mixGoal({})), [['level', 0]])
+  assert.deepEqual(planMix(mild, mixGoal({ sad: 1 })), [['level', 1], ['go', 'sad', 1]]) // nearest end first
+  assert.deepEqual(planMix(mild, mixGoal({ happy: 0.5, surprised: 0.5 })), [['level', 1], ['go', 'surprised', 0.5]])
+})

@@ -22,11 +22,21 @@ export class AvatarController {
     await this.player.init('neutral')
   }
 
-  setEmotion(name) {
+  /** A mood name, or weights for a mix: { happy: 0.6 } is a mild smile, { happy: 0.5, surprised: 0.5 } is both at once. */
+  setEmotion(mood) {
     clearTimeout(this.glanceTimer)
-    if (name === 'thinking' && this.avatar.glances) return this.think()
-    const pack = PACK_FOR[name] ?? name
-    this.player.setEmotion(this.avatar.emotions.includes(pack) ? pack : 'neutral').catch((err) => console.warn(err.message))
+    if (mood === 'thinking' && this.avatar.glances) return this.think()
+    this.player.setMix(this.packs(mood)).catch((err) => console.warn(err.message))
+  }
+
+  /** Mood name or weights -> weights over the packs this avatar has. Anything else counts as neutral. */
+  packs(mood) {
+    const out = {}
+    for (const [name, w] of Object.entries(typeof mood === 'string' ? { [mood]: 1 } : mood)) {
+      const pack = PACK_FOR[name] ?? name
+      if (pack !== 'neutral' && this.avatar.emotions.includes(pack)) out[pack] = (out[pack] ?? 0) + w
+    }
+    return out
   }
 
   /** Look at the person, glance away for a moment, look back, and so on until the mood changes. */
@@ -43,8 +53,8 @@ export class AvatarController {
     this.glanceTimer = setTimeout(away, between(250, 800))
   }
 
-  /** The mood of a spoken phrase. Glances have no mouth shapes, so a thoughtful phrase is said looking at the person. */
-  setSpeechEmotion(name) { this.setEmotion(name === 'thinking' && this.avatar.glances ? 'neutral' : name) }
+  /** The mood of a spoken phrase, as a name or weights. Glances have no mouth shapes, so a thoughtful phrase is said looking at the person. */
+  setSpeechEmotion(mood) { this.setEmotion(mood === 'thinking' && this.avatar.glances ? 'neutral' : mood) }
 
   clearEmotion() { this.setEmotion('neutral') }
   setMouth(target) { this.player.setMouth(target) }

@@ -17,10 +17,11 @@ API:
 import asyncio
 import base64
 import json
+import re
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 VOICE = "en-US-AndrewNeural"  # default, matches Alex
-VOICES = {VOICE, "en-US-AvaNeural"}  # the page may ask for one of these
+VOICE_NAME = re.compile(r"^[a-z]{2,3}-[A-Za-z]+(-[A-Za-z]+)*Neural$")  # the page may ask for any edge-tts voice
 PORT = 5190
 
 
@@ -70,7 +71,7 @@ class TTSHandler(BaseHTTPRequestHandler):
 
 async def generate_speech(text, voice=None):
     import edge_tts
-    communicate = edge_tts.Communicate(text, voice if voice in VOICES else VOICE, boundary="WordBoundary")
+    communicate = edge_tts.Communicate(text, voice if isinstance(voice, str) and VOICE_NAME.match(voice) else VOICE, boundary="WordBoundary")
     audio, words = b"", []
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":

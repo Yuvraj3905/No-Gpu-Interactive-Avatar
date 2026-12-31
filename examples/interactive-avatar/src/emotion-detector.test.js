@@ -23,3 +23,11 @@ test('grief reads as sad', () => {
   assert.equal(detectEmotion('Grieving takes time.'), 'sad')
   assert.equal(detectEmotion('Weight loss needs patience.'), 'neutral')
 })
+
+import { detectMix } from './emotion-detector.js'
+
+test('a phrase with two moods is a mix of both', () => {
+  assert.deepEqual(detectMix('The weather is mild today.'), {})
+  assert.deepEqual(detectMix('I am so glad for you.'), { happy: 1 })
+  assert.deepEqual(detectMix('Wow, that is wonderful!'), { happy: 0.5, surprised: 0.5 })
+})

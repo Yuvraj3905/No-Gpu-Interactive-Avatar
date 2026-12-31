@@ -2,22 +2,27 @@ import { AvatarController } from './avatar-controller.js'
 import { SpeechRecognizer } from './speech-recognizer.js'
 import { OllamaClient } from './ollama-client.js'
 import { SpeechSpeaker } from './speech-speaker.js'
-import { detectEmotion } from './emotion-detector.js'
+import { detectMix } from './emotion-detector.js'
 import { takePhrase } from './phrases.js'
 import { ChatStore } from './chat-store.js'
 import { UI } from './ui.js'
 import { pickAvatar } from './avatars.js'
 
+/** A reply that opens by agreeing gets a nod. */
+const AGREES = /^(yes|yeah|yep|sure|of course|absolutely|exactly|right|certainly|definitely|correct)\b/i
+
 async function main() {
   const ui = new UI()
   const chatStore = new ChatStore()
   const avatar = pickAvatar(location.search)
+  // For trying things out: ?model=smollm2:135m picks the chat model, ?voice=en-US-EmmaMultilingualNeural the voice.
+  const params = new URLSearchParams(location.search)
   document.title = document.querySelector('h1').textContent = `${avatar.name} - ${avatar.generated ? 'AI-generated person' : 'Interactive Avatar'}`
   const avatarController = new AvatarController(document.getElementById('avatar-container'), avatar)
   window.avatarController = avatarController // handy in the console
   const recognizer = new SpeechRecognizer()
-  const ollama = new OllamaClient(avatar.name)
-  const speaker = new SpeechSpeaker(avatarController, avatar.voice)
+  const ollama = new OllamaClient(avatar.name, undefined, params.get('model'))
+  const speaker = new SpeechSpeaker(avatarController, params.get('voice') ?? avatar.voice)
 
   let processing = false
   let micMuted = false
@@ -74,8 +79,9 @@ async function main() {
         chain = chain.then(() => {
           ui.setStatus('Speaking...', 'speaking')
           // A plain phrase keeps the mood of the one before it.
-          const emotion = detectEmotion(sentence)
-          if (opening || emotion !== 'neutral') avatarController.setSpeechEmotion(emotion)
+          const mood = detectMix(sentence)
+          if (opening || Object.keys(mood).length) avatarController.setSpeechEmotion(mood)
+          if (AGREES.test(sentence.trim())) avatarController.playGesture('nod')
           return speaker.speakSentence(sentence, clip)
         })
       },

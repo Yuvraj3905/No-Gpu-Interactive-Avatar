@@ -10,6 +10,8 @@
 const BODY_TOP = 640, BODY_RISE = 170, BODY_STRIP = 8
 /** How much of the head's sideways travel the shoulders copy. 0 turns the follow off. */
 const BODY_FOLLOW = 0.22
+/** Nod of still packs, in pixels of the frame: the band that holds the head, and how far the chin dips. The band's sides fade out over the wall. */
+const NOD = { x: 180, w: 680, top: 120, chin: 560, neck: 640, end: 776, depth: 10, feather: 90, strip: 8 }
 /** Poses kept decoded on each side of the current one: the motion can run both ways. */
 const LOOKAHEAD = 4
 /** Poses fetched ahead on each side, about a second of head travel. Fewer saves download on moods shown briefly; too few and the head waits for the network. */
@@ -76,6 +78,40 @@ async function bytes(url, first, last) {
  * One mood. Only the list of poses is read at first. A pose's images are fetched when the head gets near it,
  * so a mood shows after a few hundred KB instead of the whole file, and a mood nobody sees costs nothing.
  */
+/**
+ * What to show for a mix of moods, given as weights: { happy: 0.6 } is a mild smile, { happy: 0.5, surprised: 0.5 } is both at once.
+ * The answer is a point on the way from one pack to another: level 0 is base alone, 1 is top alone.
+ * Only two packs can be on screen, so a third mood is dropped, and two moods are shown at full strength between them.
+ * blends false (no flow files): the strongest mood alone.
+ */
+export function mixGoal(mix, blends = true) {
+  const [a, b] = Object.entries(mix).filter(([name, w]) => name !== 'neutral' && w > 0.02).sort((x, y) => y[1] - x[1])
+  if (!a) return { base: 'neutral', top: 'neutral', level: 1 }
+  if (!blends || (!b && a[1] > 0.98)) return { base: 'neutral', top: a[0], level: 1 }
+  return b ? { base: a[0], top: b[0], level: +(b[1] / (a[1] + b[1])).toFixed(2) } : { base: 'neutral', top: a[0], level: +a[1].toFixed(2) }
+}
+
+/**
+ * Steps from what is on screen to a goal. On screen: pack `to` alone, or part-way (`level`) from pack `from` to it.
+ * ['level', x] slides the current pair to x; at 0 or 1 one pack is alone again. ['go', pack, x] starts a new pair from the pack that is alone.
+ * A pack is only ever swapped while it is invisible, so every step is a smooth morph.
+ */
+export function planMix({ from, to, level }, goal) {
+  const steps = [], pure = goal.level === 1
+  let alone = to
+  if (from) {
+    if (!pure && from === goal.base && to === goal.top) return [['level', goal.level]]
+    if (!pure && from === goal.top && to === goal.base) return [['level', +(1 - goal.level).toFixed(2)]]
+    const wanted = pure ? [goal.top] : [goal.base, goal.top], end = wanted.includes(to) ? 1 : wanted.includes(from) ? 0 : Math.round(level)
+    steps.push(['level', end]); alone = end ? to : from
+  }
+  if (pure) { if (alone !== goal.top) steps.push(['go', goal.top, 1]) }
+  else if (alone === goal.base) steps.push(['go', goal.top, goal.level])
+  else if (alone === goal.top) steps.push(['go', goal.base, +(1 - goal.level).toFixed(2)])
+  else steps.push(['go', goal.base, 1], ['go', goal.top, goal.level])
+  return steps
+}
+
 class Pack {
   static async load(url, flow) {
     let head = await bytes(url, 0, HEAD - 1), len = new Uint32Array(head.buf, 0, 1)[0]
@@ -178,6 +214,14 @@ function featherMask(w, h, edge) {
   return c.canvas
 }
 
+/** Opaque in the middle, fading to nothing at the left and right edges. */
+function sideMask(w, h, edge) {
+  const c = cpuCanvas(w, h), g = c.createLinearGradient(0, 0, w, 0)
+  for (const [at, a] of [[0, 0], [edge / w, 1], [1 - edge / w, 1], [1, 0]]) g.addColorStop(at, `rgba(0,0,0,${a})`)
+  c.fillStyle = g; c.fillRect(0, 0, w, h)
+  return c.canvas
+}
+
 /** Hold one cell for most of the way to the next, then switch over quickly. */
 const settle = (f) => { const t = Math.max(0, Math.min(1, (f - 0.5) / 0.6 + 0.5)); return t * t * (3 - 2 * t) }
 
@@ -210,7 +254,7 @@ export class BakedPlayer {
     this.baseUrl = baseUrl; this.container = container; this.packs = new Map(); this.flows = flows
     this.mouth = { open: 0, shape: 0, press: 0 }; this.mouthTarget = { ...this.mouth }; this.mouthSpeed = { open: 0, shape: 0, press: 0 }
     this.time = 0; this.phase = 0; this.speed = 0.6; this.speedTarget = 0.6; this.turnAt = 2; this.blinkAt = 1.5; this.blinkT = -1; this.nod = -1; this.energy = 0
-    this.fade = 1; this.fadeTime = 0.35; this.stats = { frames: 0, held: 0, work: 0 }
+    this.level = 1; this.leg = { from: 1, to: 1, t: 1 }; this.fadeTime = 0.35; this.stats = { frames: 0, held: 0, work: 0 }
     this.loop = this.loop.bind(this)
   }
 
@@ -220,11 +264,12 @@ export class BakedPlayer {
     const { size, mouth, eyes } = pack
     this.out = cpuCanvas(size, size); this.container.appendChild(this.out.canvas)
     this.fading = cpuCanvas(size, size); this.body = cpuCanvas(size, size - BODY_TOP)
+    this.head = cpuCanvas(NOD.w, NOD.end - NOD.top); this.headMask = sideMask(NOD.w, NOD.end - NOD.top, NOD.feather)
     this.container.style.overflow = 'hidden'
     this.out.canvas.style.transformOrigin = '50% 100%'
     this.mouthPatch = cpuCanvas(mouth.w, mouth.h); this.mouthMask = featherMask(mouth.w, mouth.h, size * 0.04)
     this.eyePatch = cpuCanvas(eyes.w, eyes.h); this.eyeMask = featherMask(eyes.w, eyes.h, size * 0.019)
-    this.current = pack; this.emotion = emotion; this.last = performance.now()
+    this.current = pack; this.emotion = emotion; this.names = { from: null, to: emotion }; this.last = performance.now()
     this.raf = requestAnimationFrame(this.loop)
   }
 
@@ -237,25 +282,48 @@ export class BakedPlayer {
     return this.packs.get(name)
   }
 
-  /** Change to another emotion over the given seconds, once its pack is ready. The latest call wins. */
-  async setEmotion(name, seconds = 0.45) {
-    if (this.wanted === name) return
-    this.wanted = name
-    const pack = await this.loadPack(name)
-    while (this.fade < 1) await new Promise((r) => setTimeout(r, 30))
-    // The mood's images come over the network. Wait for the two poses under the head right now, or the head would freeze mid-change.
-    for (let i; this.wanted === name; await new Promise(requestAnimationFrame)) {
-      pack.prefetch(i = Math.floor(this.pose()))
-      if (pack.get(i) && pack.get(mod(i + 1, pack.poses.length))) break
+  /** Change to one mood over the given seconds. The latest call wins. */
+  setEmotion(name, seconds = 0.45) { return this.setMix({ [name]: 1 }, seconds) }
+
+  /**
+   * Change to a mix of moods: { happy: 0.6 } or { happy: 0.5, surprised: 0.5 }. See mixGoal. The latest call wins.
+   * A mix that is held costs a morph on every frame; one mood at full strength costs nothing once it has arrived.
+   */
+  async setMix(mix, seconds = 0.45) {
+    const goal = mixGoal(mix, this.flows), key = JSON.stringify(goal)
+    if (this.wanted === key) return
+    this.wanted = key
+    const stale = () => this.wanted !== key
+    const settled = async () => { while (this.leg.t < 1 && !stale()) await new Promise((r) => setTimeout(r, 30)) }
+    await settled()
+    if (stale()) return
+    for (const [kind, a, b] of planMix({ from: this.previous && this.names.from, to: this.names.to, level: this.level }, goal)) {
+      if (kind === 'go') {
+        const pack = await this.loadPack(a)
+        // The mood's images come over the network. Wait for the two poses under the head right now, or the head would freeze mid-change.
+        for (let i; !stale(); await new Promise(requestAnimationFrame)) {
+          pack.prefetch(i = Math.floor(this.pose()))
+          if (pack.get(i) && pack.get(mod(i + 1, pack.poses.length))) break
+        }
+        // Without flows the change is a cut hidden behind a blink.
+        if (pack.crisp && !this.flows) await this.closeLids()
+        if (stale()) return
+        this.previous = this.current; this.current = pack; this.names = { from: this.names.to, to: a }; this.emotion = a; this.level = 0
+        this.fadeTime = this.flows ? seconds : pack.crisp ? 0.1 : 0.35
+      } else this.fadeTime = seconds
+      this.leg = { from: this.level, to: kind === 'go' ? b : a, t: 0 }
+      await settled()
+      if (stale()) return
     }
-    // Without flows the change is a cut hidden behind a blink.
-    if (pack.crisp && !this.flows) {
-      await pack.prefetch((Math.floor(this.pose()) + 2) % pack.poses.length)
-      await this.closeLids()
-    }
-    if (this.wanted !== name || this.current === pack) return
-    this.previous = this.current; this.current = pack; this.emotion = name; this.fade = 0
-    this.fadeTime = this.flows ? seconds : pack.crisp ? 0.1 : 0.35
+  }
+
+  /** Move the mix along. At either end one mood shows alone, so the other is let go. */
+  advance(dt) {
+    const leg = this.leg
+    if (leg.t < 1) { leg.t = Math.min(1, leg.t + dt / this.fadeTime); this.level = leg.from + (leg.to - leg.from) * ease(leg.t) }
+    if (!this.previous || leg.t < 1 || (this.level > 0 && this.level < 1)) return
+    if (this.level <= 0) { const gone = this.current; this.current = this.previous; this.emotion = this.names.to = this.names.from; gone.release() } else this.previous.release()
+    this.previous = null; this.names.from = null; this.level = 1
   }
 
   setMouth(target) { this.mouthTarget = { open: 0, shape: 0, press: 0, ...target } }
@@ -379,6 +447,23 @@ export class BakedPlayer {
     }
   }
 
+  /**
+   * Nod of a still pack. The head cannot be turned without a GPU, so the face is pulled down instead: little at the
+   * crown, most at the chin, and the neck takes up the slack. The band's sides fade into the wall, so the room stays put.
+   */
+  dip(px) {
+    const { x, w, top, chin, neck, end, strip } = NOD, c = this.head
+    const d = (y) => px * (y < chin ? ease((y - top) / (chin - top)) : y < neck ? 1 : ease((end - y) / (end - neck)))
+    c.globalCompositeOperation = 'source-over'
+    for (let y = top; y < end; y += strip) {
+      const a = d(y), b = d(y + strip)
+      // One row more than the strip: the next strip covers it, which hides the seam.
+      c.drawImage(this.out.canvas, x, y, w, strip + 1, 0, y - top + a, w, (strip + b - a) * (strip + 1) / strip)
+    }
+    c.globalCompositeOperation = 'destination-in'; c.drawImage(this.headMask, 0, 0)
+    this.out.drawImage(c.canvas, x, top)
+  }
+
   loop(now) {
     this.raf = requestAnimationFrame(this.loop)
     this.step(Math.min(0.1, (now - this.last) / 1000)); this.last = now
@@ -388,38 +473,41 @@ export class BakedPlayer {
     const t0 = performance.now()
     this.onFrame?.()
     const before = this.phase
-    this.time += dt; this.drift(dt)
+    this.time += dt; this.drift(dt); this.advance(dt)
     const m = this.mouth, g = this.mouthTarget
     // Lips meet faster than the jaw swings.
     for (const [k, rate] of [['open', 36], ['shape', 24], ['press', 55]]) [m[k], this.mouthSpeed[k]] = spring(m[k], this.mouthSpeed[k], g[k], rate, dt)
     this.energy = approach(this.energy, g.open, 5, dt)
-    const lid = this.blink(dt), weights = mouthWeights(m, this.current), p = this.pose()
+    const lid = this.blink(dt), p = this.pose(), i = Math.floor(p)
+    // Down, back up, and a small rebound.
+    let nod = 0
+    if (this.nod >= 0) { this.nod += dt / 0.75; if (this.nod >= 1) this.nod = -1; else { nod = Math.sin(this.nod * Math.PI * 2) * Math.sin(this.nod * Math.PI); if (nod < 0) nod *= 0.35 } }
 
-    const drawn = this.drawPose(this.out, this.current, p, weights, lid)
+    // Every pack on screen needs both poses around p. Until then keep the last picture: half a mix would flash.
+    const packs = this.previous ? [this.current, this.previous] : [this.current]
+    const ready = packs.map((pack) => { pack.prefetch(i); return pack.get(i) && pack.get(mod(i + 1, pack.poses.length)) })
     this.stats.frames++
-    if (!drawn) { this.phase = before; this.stats.held++; return }
-    if (this.fade < 1) {
-      this.fade = Math.min(1, this.fade + dt / this.fadeTime)
-      if (this.fade < 1 && this.drawPose(this.fading, this.previous, p, mouthWeights(m, this.previous), lid)) {
-        const s = ease(this.fade), face = this.morph(p, s)
-        this.out.globalAlpha = 1 - s; this.out.drawImage(this.fading.canvas, 0, 0); this.out.globalAlpha = 1
-        if (face) this.out.putImageData(face.image, face.x, face.y)
-      }
-      if (this.fade >= 1) { this.previous.release(); this.previous = null }
+    if (!ready.every(Boolean)) { this.phase = before; this.stats.held++; return }
+    this.drawPose(this.out, this.current, p, mouthWeights(m, this.current), lid)
+    if (this.previous) {
+      this.drawPose(this.fading, this.previous, p, mouthWeights(m, this.previous), lid)
+      const face = this.morph(p, this.level)
+      this.out.globalAlpha = 1 - this.level; this.out.drawImage(this.fading.canvas, 0, 0); this.out.globalAlpha = 1
+      if (face) this.out.putImageData(face.image, face.x, face.y)
     }
 
     if (this.current.still) {
-      const i = Math.floor(p), a = this.current.poses[i].m[0], b = this.current.poses[mod(i + 1, this.current.poses.length)].m[0]
+      const a = this.current.poses[i].m[0], b = this.current.poses[mod(i + 1, this.current.poses.length)].m[0]
       const head = a + (b - a) * (p - i) - this.current.mx, lively = Math.min(1, this.energy * 3)
+      if (nod) this.dip(nod * NOD.depth)
       this.lean(head * BODY_FOLLOW + (1.5 + 1.5 * lively) * Math.sin(this.time * 0.53) + Math.sin(this.time * 0.31 + 1))
       this.stats.work += performance.now() - t0
       return
     }
 
     // Body motion on top of the baked head motion: breathing, slow sway, nod. No rotation: too slow without a GPU.
-    let dy = Math.sin(this.time * 1.45) * 1.1 - this.energy * 1.5
+    const dy = Math.sin(this.time * 1.45) * 1.1 - this.energy * 1.5 + nod * 9
     const sway = Math.sin(this.time * 0.53) * 0.35 + Math.sin(this.time * 0.31 + 1) * 0.25
-    if (this.nod >= 0) { this.nod += dt / 0.75; if (this.nod >= 1) this.nod = -1; else dy += Math.sin(this.nod * Math.PI * 2) * Math.sin(this.nod * Math.PI) * 9 }
     this.out.canvas.style.transform = `translate(${sway.toFixed(3)}%, ${(dy / 6.4).toFixed(3)}%) scale(1.035)`
     this.stats.work += performance.now() - t0
   }

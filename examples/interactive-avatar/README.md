@@ -31,6 +31,18 @@ npx pnpm@9.15.4 dev             # terminal 2: app
 Open http://localhost:5173/ in Edge or Chrome and allow the microphone.
 An internet connection is needed for the voice.
 
+## Things to try
+
+- **A lighter chat model.** On a computer without a GPU the chat model takes the same processor that draws
+  the face, so a large one makes her stutter. `ollama pull qwen2.5:0.5b` (400 MB) answers in a second or
+  two and is used when installed. `?model=<name>` in the address picks any installed model.
+- **Another voice.** `?voice=en-US-EmmaMultilingualNeural` picks any edge-tts voice (`edge-tts --list-voices`).
+- **Mixed moods.** In the browser console: `avatarController.setEmotion({ happy: 0.5 })` is a mild smile,
+  `avatarController.setEmotion({ happy: 0.5, surprised: 0.5 })` is both at once. A phrase with words of two
+  moods gets a mix by itself. Two packs at most, and Maya only: it needs the flow files. A mix that is held
+  costs a morph on every frame; one mood at full strength costs nothing once it has arrived.
+- **A nod.** `avatarController.playGesture('nod')`. She also nods when a reply opens by agreeing ("Yes", "Sure").
+
 ## Run
 
 ```bash

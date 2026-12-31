@@ -12,6 +12,15 @@ const ENDINGS = '(?:s|es|d|ed|ted|ing|ly|est|ful|fully)?'
 const PATTERNS = Object.entries(EMOTION_KEYWORDS).map(([emotion, words]) =>
   [emotion, words.map((w) => new RegExp(`\\b${w}${ENDINGS}\\b`))])
 
+/** The moods of a phrase as weights that sum to 1, the two strongest only: "wow, wonderful" is { happy: 0.5, surprised: 0.5 }. {} is neutral. */
+export function detectMix(text) {
+  const lower = text.toLowerCase()
+  const top = PATTERNS.map(([emotion, patterns]) => [emotion, patterns.filter((p) => p.test(lower)).length])
+    .filter(([, n]) => n).sort((a, b) => b[1] - a[1]).slice(0, 2)
+  const total = top.reduce((s, [, n]) => s + n, 0)
+  return Object.fromEntries(top.map(([emotion, n]) => [emotion, n / total]))
+}
+
 export function detectEmotion(text) {
   const lower = text.toLowerCase()
   let bestEmotion = 'neutral'
